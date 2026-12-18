@@ -1,0 +1,1039 @@
+<!DOCTYPE html>
+<html lang="en" class="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>KAVACH X // DOOMSNIGHT MULTIMODAL FORENSIC HUD</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;700&family=Space+Grotesk:wght@500;700&family=Syne:wght@700;800&display=swap" rel="stylesheet" />
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script>
+    tailwind.config = {
+      theme: {
+        extend: {
+          colors: {
+            void: '#050505',
+            panel: '#0B0F12',
+            acid: '#00FF66',
+            crimson: '#FF2A2A',
+            amber: '#FFB800',
+          },
+          fontFamily: {
+            display: ['Syne', 'Space Grotesk', 'sans-serif'],
+            sans: ['Space Grotesk', 'sans-serif'],
+            mono: ['JetBrains Mono', 'monospace'],
+          },
+        },
+      },
+    };
+  </script>
+  <style>
+    :root {
+      --acid: #00FF66;
+      --crimson: #FF2A2A;
+      --amber: #FFB800;
+    }
+    * { box-sizing: border-box; }
+    html, body {
+      background-color: #050505;
+      color: #E5ECE9;
+      font-family: 'Space Grotesk', sans-serif;
+      overflow-x: hidden;
+      min-height: 100vh;
+    }
+    /* Interactive Canvas Layer */
+    #hudCanvas {
+      position: fixed;
+      inset: 0;
+      width: 100vw;
+      height: 100vh;
+      z-index: 0;
+      pointer-events: none;
+    }
+    /* Subtle CRT Scanline Overlay */
+    .crt-overlay {
+      position: fixed;
+      inset: 0;
+      z-index: 40;
+      pointer-events: none;
+      background:
+        repeating-linear-gradient(
+          0deg,
+          rgba(0, 0, 0, 0.16) 0px,
+          rgba(0, 0, 0, 0.16) 1px,
+          transparent 1px,
+          transparent 3px
+        );
+      opacity: 0.42;
+    }
+    /* HUD Cards & Borders */
+    .hud-panel {
+      background: rgba(10, 14, 17, 0.88);
+      border: 1px solid rgba(0, 255, 102, 0.22);
+      box-shadow: 0 0 24px rgba(0, 255, 102, 0.04);
+      backdrop-filter: blur(8px);
+    }
+    .hud-dropzone {
+      background: rgba(6, 10, 12, 0.92);
+      border: 1px dashed rgba(0, 255, 102, 0.35);
+      transition: all 0.2s ease;
+    }
+    .hud-dropzone:hover, .hud-dropzone.drag-active {
+      border-color: #00FF66;
+      background: rgba(0, 255, 102, 0.06);
+      box-shadow: inset 0 0 20px rgba(0, 255, 102, 0.08);
+    }
+    .rec-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 9999px;
+      background: #FF2A2A;
+      box-shadow: 0 0 10px #FF2A2A;
+      animation: pulseRec 1.2s infinite ease-in-out;
+    }
+    @keyframes pulseRec {
+      0%, 100% { opacity: 1; transform: scale(1); }
+      50% { opacity: 0.3; transform: scale(0.8); }
+    }
+    /* Kinetic Marquee */
+    .marquee-track {
+      display: flex;
+      width: max-content;
+      animation: marqueeScroll 24s linear infinite;
+    }
+    @keyframes marqueeScroll {
+      0% { transform: translateX(0); }
+      100% { transform: translateX(-50%); }
+    }
+    /* Scanner Sweep Bar */
+    .scan-bar {
+      position: relative;
+      overflow: hidden;
+    }
+    .scan-bar::after {
+      content: '';
+      position: absolute;
+      inset: 0;
+      width: 35%;
+      background: linear-gradient(90deg, transparent, rgba(0, 255, 102, 0.8), transparent);
+      animation: scanSweep 1.1s linear infinite;
+    }
+    @keyframes scanSweep {
+      0% { transform: translateX(-100%); }
+      100% { transform: translateX(320%); }
+    }
+    /* Tab Buttons */
+    .tab-btn {
+      border: 1px solid rgba(255, 255, 255, 0.12);
+      background: rgba(12, 16, 19, 0.85);
+      color: #8CA098;
+      transition: all 0.18s ease;
+    }
+    .tab-btn:hover {
+      border-color: rgba(0, 255, 102, 0.5);
+      color: #E5ECE9;
+    }
+    .tab-btn.active {
+      border-color: #00FF66;
+      background: rgba(0, 255, 102, 0.12);
+      color: #00FF66;
+      box-shadow: 0 0 16px rgba(0, 255, 102, 0.18);
+    }
+    /* Custom Scrollbar */
+    ::-webkit-scrollbar { width: 6px; height: 6px; }
+    ::-webkit-scrollbar-track { background: #050505; }
+    ::-webkit-scrollbar-thumb { background: rgba(0, 255, 102, 0.35); border-radius: 3px; }
+  </style>
+</head>
+<body class="selection:bg-acid selection:text-black">
+  <canvas id="hudCanvas"></canvas>
+  <div class="crt-overlay"></div>
+
+  <!-- TERMINAL BOOT-UP PRELOADER & AUDIO GATE -->
+  <div id="bootOverlay" class="fixed inset-0 z-50 bg-[#040607] flex items-center justify-center p-4">
+    <div class="w-full max-w-2xl border border-acid/40 bg-[#070B0D] p-6 md:p-8 shadow-[0_0_50px_rgba(0,255,102,0.12)] relative">
+      <div class="flex items-center justify-between border-b border-acid/20 pb-3 mb-5 font-mono text-xs text-acid/80">
+        <span>KAVACH_X // BOOTLOADER v2026.1</span>
+        <button id="bootSkipBtn" class="hover:text-white transition underline cursor-pointer">[SKIP &gt;&gt;]</button>
+      </div>
+      <div id="bootLogs" class="font-mono text-xs md:text-sm space-y-2 min-h-[168px] text-acid"></div>
+      <div id="bootActions" class="mt-6 pt-5 border-t border-acid/20 flex flex-wrap items-center gap-3 opacity-0 transition-opacity duration-500">
+        <button id="enterSoundBtn" class="px-5 py-2.5 bg-acid text-black font-mono font-bold text-xs uppercase tracking-wider hover:brightness-110 transition cursor-pointer">
+          ▶ Enter · Sound On
+        </button>
+        <button id="enterSilentBtn" class="px-5 py-2.5 border border-acid/50 text-acid font-mono font-bold text-xs uppercase tracking-wider hover:bg-acid/10 transition cursor-pointer">
+          ◼ Enter · Silent
+        </button>
+        <span class="font-mono text-[11px] text-gray-500 ml-auto">ZERO-API LOCAL DEFENSE GRID</span>
+      </div>
+    </div>
+  </div>
+
+  <!-- STICKY TOP HUD NAVBAR -->
+  <header class="sticky top-0 z-30 border-b border-acid/20 bg-[#050505]/90 backdrop-blur-md">
+    <div class="max-w-7xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-3">
+      <div class="flex items-center gap-3">
+        <div class="w-8 h-8 border border-acid/60 bg-acid/10 flex items-center justify-center font-mono text-acid font-bold text-sm">
+          KX
+        </div>
+        <div>
+          <div class="font-display font-extrabold text-base sm:text-lg tracking-wider text-white leading-none">
+            KAVACH X <span class="text-acid font-mono text-xs font-normal ml-1">// SYS-2026</span>
+          </div>
+          <div class="font-mono text-[10px] text-gray-400 tracking-widest mt-0.5">
+            MULTIMODAL FORENSIC &amp; DEEPFAKE DEFENSE
+          </div>
+        </div>
+      </div>
+
+      <div class="flex items-center gap-2 sm:gap-3 font-mono text-xs">
+        <div class="hidden md:flex items-center gap-2 px-3 py-1.5 border border-acid/30 bg-acid/5 text-acid">
+          <span class="w-2 h-2 rounded-full bg-acid animate-pulse"></span>
+          <span>SYSTEM: ARMED</span>
+        </div>
+
+        <div id="threatBadge" class="px-3 py-1.5 border border-acid/40 bg-acid/10 text-acid font-bold tracking-wider transition-all">
+          THREAT LEVEL: NOMINAL
+        </div>
+
+        <button id="soundToggleBtn" class="px-3 py-1.5 border border-white/20 hover:border-acid text-gray-300 hover:text-acid transition cursor-pointer" title="Toggle HUD Sound">
+          SFX: OFF
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <!-- KINETIC MARQUEE TICKER -->
+  <div class="relative z-10 border-b border-acid/15 bg-acid/[0.04] overflow-hidden py-2">
+    <div class="marquee-track font-mono text-[11px] tracking-[0.22em] text-acid/80 uppercase">
+      <span class="px-6">KAVACH X // MULTIMODAL FORENSIC ENGINE // ZERO-API LOCAL DEFENSE GRID // DOOMSNIGHT 2026</span>
+      <span class="px-6">• ELA COMPRESSION HEATMAPS • 2D FFT SPECTRUM • TEMPORAL FLICKER • CROSS-MODAL OOC VERIFICATION • XGBOOST LATE-FUSION</span>
+      <span class="px-6">KAVACH X // MULTIMODAL FORENSIC ENGINE // ZERO-API LOCAL DEFENSE GRID // DOOMSNIGHT 2026</span>
+      <span class="px-6">• ELA COMPRESSION HEATMAPS • 2D FFT SPECTRUM • TEMPORAL FLICKER • CROSS-MODAL OOC VERIFICATION • XGBOOST LATE-FUSION</span>
+    </div>
+  </div>
+
+  <!-- MAIN WORKSPACE -->
+  <main class="relative z-10 max-w-7xl mx-auto px-4 sm:px-6 py-8 space-y-6">
+    <!-- HERO STATUS STRIP -->
+    <section class="hud-panel p-5 sm:p-6 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
+      <div>
+        <div class="font-mono text-xs text-acid tracking-widest mb-1">DOOM'S PROTOCOL // TIER 3 HARD</div>
+        <h1 class="font-display text-2xl sm:text-3xl font-extrabold text-white tracking-tight">
+          Forensic Scanner Bay
+        </h1>
+        <p class="text-sm text-gray-400 mt-1 max-w-2xl">
+          Inspect manipulated images, flickering deepfake clips, fabricated claims, and out-of-context media pairings.
+          100% local execution with zero external API keys.
+        </p>
+      </div>
+      <div id="benchmarkStrip" class="grid grid-cols-3 gap-2 font-mono text-center shrink-0">
+        <div class="border border-white/10 bg-black/50 px-3 py-2">
+          <div class="text-[10px] text-gray-500">ROC-AUC</div>
+          <div id="benchAuc" class="text-acid font-bold text-base">--</div>
+        </div>
+        <div class="border border-white/10 bg-black/50 px-3 py-2">
+          <div class="text-[10px] text-gray-500">F1-SCORE</div>
+          <div id="benchF1" class="text-acid font-bold text-base">--</div>
+        </div>
+        <div class="border border-white/10 bg-black/50 px-3 py-2">
+          <div class="text-[10px] text-gray-500">ENGINE</div>
+          <div id="benchEngine" class="text-white font-bold text-xs mt-1">XGBOOST</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- MODULE NAVIGATION TABS -->
+    <nav class="grid grid-cols-2 lg:grid-cols-4 gap-2.5 font-mono text-xs">
+      <button class="tab-btn active px-4 py-3 text-left cursor-pointer" data-tab="image">
+        <div class="text-[10px] opacity-70">MODULE 01</div>
+        <div class="font-bold tracking-wider mt-0.5">01 // IMAGE SCAN</div>
+      </button>
+      <button class="tab-btn px-4 py-3 text-left cursor-pointer" data-tab="video">
+        <div class="text-[10px] opacity-70">MODULE 02</div>
+        <div class="font-bold tracking-wider mt-0.5">02 // VIDEO SCAN</div>
+      </button>
+      <button class="tab-btn px-4 py-3 text-left cursor-pointer" data-tab="text">
+        <div class="text-[10px] opacity-70">MODULE 03</div>
+        <div class="font-bold tracking-wider mt-0.5">03 // TEXT VERIFY</div>
+      </button>
+      <button class="tab-btn px-4 py-3 text-left cursor-pointer" data-tab="fusion">
+        <div class="text-[10px] opacity-70">MODULE 04</div>
+        <div class="font-bold tracking-wider mt-0.5">04 // CROSS-MODAL FUSION</div>
+      </button>
+    </nav>
+
+    <!-- TAB PANELS -->
+    <section class="hud-panel p-5 sm:p-6">
+      <!-- 01 IMAGE SCAN -->
+      <div id="panel-image" class="tab-panel space-y-4">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div class="font-mono text-xs text-gray-400">
+            PIPELINE: <span class="text-acid">ELA HEATMAP + 2D FFT SPECTRUM + NOISE RESIDUAL + EXIF AUDIT</span>
+          </div>
+          <button onclick="runDemo('image')" class="px-3.5 py-1.5 border border-amber/60 text-amber bg-amber/10 hover:bg-amber/20 font-mono text-xs font-bold tracking-wider transition cursor-pointer">
+            ⚡ LOAD SAMPLE
+          </button>
+        </div>
+        <div id="drop-image" class="hud-dropzone p-8 text-center cursor-pointer relative">
+          <div class="absolute top-3 left-3 flex items-center gap-2 font-mono text-[10px] text-crimson">
+            <span class="rec-dot"></span> REC // CAM-01 IMAGE FEED
+          </div>
+          <input id="input-image" type="file" accept="image/*" class="hidden" />
+          <div class="font-mono text-sm text-gray-300 mt-3">DROP TARGET IMAGE HERE OR CLICK TO BROWSE</div>
+          <div class="font-mono text-xs text-gray-500 mt-1">Supports JPG, PNG, WEBP</div>
+          <div id="name-image" class="font-mono text-xs text-acid mt-3"></div>
+        </div>
+        <button onclick="submitImage()" class="w-full py-3 bg-acid text-black font-mono font-bold text-sm tracking-widest uppercase hover:brightness-110 transition cursor-pointer">
+          ▶ EXECUTE IMAGE FORENSIC SCAN
+        </button>
+      </div>
+
+      <!-- 02 VIDEO SCAN -->
+      <div id="panel-video" class="tab-panel hidden space-y-4">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div class="font-mono text-xs text-gray-400">
+            PIPELINE: <span class="text-acid">FRAME SAMPLING + TEMPORAL FLICKER + SHARPNESS VARIANCE + AUDIO DSP</span>
+          </div>
+          <button onclick="runDemo('video')" class="px-3.5 py-1.5 border border-amber/60 text-amber bg-amber/10 hover:bg-amber/20 font-mono text-xs font-bold tracking-wider transition cursor-pointer">
+            ⚡ LOAD SAMPLE
+          </button>
+        </div>
+        <div id="drop-video" class="hud-dropzone p-8 text-center cursor-pointer relative">
+          <div class="absolute top-3 left-3 flex items-center gap-2 font-mono text-[10px] text-crimson">
+            <span class="rec-dot"></span> REC // CAM-02 VIDEO FEED
+          </div>
+          <input id="input-video" type="file" accept="video/*" class="hidden" />
+          <div class="font-mono text-sm text-gray-300 mt-3">DROP TARGET VIDEO CLIP HERE OR CLICK TO BROWSE</div>
+          <div class="font-mono text-xs text-gray-500 mt-1">Supports MP4, MOV, AVI, MKV</div>
+          <div id="name-video" class="font-mono text-xs text-acid mt-3"></div>
+        </div>
+        <label class="inline-flex items-center gap-2 font-mono text-xs text-gray-300 cursor-pointer">
+          <input id="video-extract-audio" type="checkbox" checked class="accent-[#00FF66]" />
+          Auto-extract &amp; scan embedded audio track via FFmpeg
+        </label>
+        <button onclick="submitVideo()" class="w-full py-3 bg-acid text-black font-mono font-bold text-sm tracking-widest uppercase hover:brightness-110 transition cursor-pointer">
+          ▶ EXECUTE VIDEO TEMPORAL SCAN
+        </button>
+      </div>
+
+      <!-- 03 TEXT VERIFY -->
+      <div id="panel-text" class="tab-panel hidden space-y-4">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div class="font-mono text-xs text-gray-400">
+            PIPELINE: <span class="text-acid">STYLOMETRY + SENSATIONALISM + LIVE WEB/WIKI CORROBORATION + TF-IDF</span>
+          </div>
+          <button onclick="runDemo('text')" class="px-3.5 py-1.5 border border-amber/60 text-amber bg-amber/10 hover:bg-amber/20 font-mono text-xs font-bold tracking-wider transition cursor-pointer">
+            ⚡ LOAD SAMPLE
+          </button>
+        </div>
+        <div class="relative">
+          <div class="font-mono text-[10px] text-acid mb-1.5">● INPUT // CLAIM OR HEADLINE BUFFER</div>
+          <textarea id="input-text" rows="4" placeholder="Paste breaking-news headline, viral post, or claim text to verify..." class="w-full bg-black/80 border border-acid/30 focus:border-acid focus:outline-none p-3.5 font-mono text-sm text-gray-100 placeholder-gray-600"></textarea>
+        </div>
+        <label class="inline-flex items-center gap-2 font-mono text-xs text-gray-300 cursor-pointer">
+          <input id="text-live-search" type="checkbox" checked class="accent-[#00FF66]" />
+          Enable live zero-key web &amp; Wikipedia fact-checking
+        </label>
+        <button onclick="submitText()" class="w-full py-3 bg-acid text-black font-mono font-bold text-sm tracking-widest uppercase hover:brightness-110 transition cursor-pointer">
+          ▶ EXECUTE TEXT FACT-VERIFICATION
+        </button>
+      </div>
+
+      <!-- 04 CROSS-MODAL FUSION -->
+      <div id="panel-fusion" class="tab-panel hidden space-y-4">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div class="font-mono text-xs text-gray-400">
+            PIPELINE: <span class="text-acid">MULTIMODAL XGBOOST LATE-FUSION + OUT-OF-CONTEXT (OOC) CONFLICT ENGINE</span>
+          </div>
+          <div class="flex flex-wrap gap-2">
+            <button onclick="runDemo('fusion')" class="px-3.5 py-1.5 border border-crimson/70 text-crimson bg-crimson/10 hover:bg-crimson/20 font-mono text-xs font-bold tracking-wider transition cursor-pointer">
+              ⚡ LOAD SAMPLE (OOC THREAT)
+            </button>
+            <button onclick="runDemo('fusion_auth')" class="px-3.5 py-1.5 border border-acid/60 text-acid bg-acid/10 hover:bg-acid/20 font-mono text-xs font-bold tracking-wider transition cursor-pointer">
+              ✓ LOAD AUTHENTIC SAMPLE
+            </button>
+          </div>
+        </div>
+
+        <div class="grid grid-cols-1 md:grid-cols-3 gap-3">
+          <div id="drop-f-image" class="hud-dropzone p-5 text-center cursor-pointer relative">
+            <div class="font-mono text-[10px] text-crimson mb-2 flex items-center justify-center gap-1.5">
+              <span class="rec-dot"></span> IMAGE CHANNEL
+            </div>
+            <input id="input-f-image" type="file" accept="image/*" class="hidden" />
+            <div class="font-mono text-xs text-gray-400">Drop Image (Optional)</div>
+            <div id="name-f-image" class="font-mono text-[11px] text-acid mt-2 truncate"></div>
+          </div>
+
+          <div id="drop-f-video" class="hud-dropzone p-5 text-center cursor-pointer relative">
+            <div class="font-mono text-[10px] text-crimson mb-2 flex items-center justify-center gap-1.5">
+              <span class="rec-dot"></span> VIDEO CHANNEL
+            </div>
+            <input id="input-f-video" type="file" accept="video/*" class="hidden" />
+            <div class="font-mono text-xs text-gray-400">Drop Video (Optional)</div>
+            <div id="name-f-video" class="font-mono text-[11px] text-acid mt-2 truncate"></div>
+          </div>
+
+          <div id="drop-f-audio" class="hud-dropzone p-5 text-center cursor-pointer relative">
+            <div class="font-mono text-[10px] text-crimson mb-2 flex items-center justify-center gap-1.5">
+              <span class="rec-dot"></span> AUDIO CHANNEL
+            </div>
+            <input id="input-f-audio" type="file" accept="audio/*" class="hidden" />
+            <div class="font-mono text-xs text-gray-400">Drop Audio (Optional)</div>
+            <div id="name-f-audio" class="font-mono text-[11px] text-acid mt-2 truncate"></div>
+          </div>
+        </div>
+
+        <textarea id="input-f-text" rows="3" placeholder="Enter paired news caption or claim (e.g., pair an older authentic photo with a 2026 breaking claim to test Out-of-Context detection)..." class="w-full bg-black/80 border border-acid/30 focus:border-acid focus:outline-none p-3.5 font-mono text-sm text-gray-100 placeholder-gray-600"></textarea>
+
+        <label class="inline-flex items-center gap-2 font-mono text-xs text-gray-300 cursor-pointer">
+          <input id="fusion-live-search" type="checkbox" checked class="accent-[#00FF66]" />
+          Enable live zero-key web corroboration
+        </label>
+
+        <button onclick="submitFusion()" class="w-full py-3 bg-acid text-black font-mono font-bold text-sm tracking-widest uppercase hover:brightness-110 transition cursor-pointer">
+          ▶ EXECUTE FULL MULTIMODAL FUSION SCAN
+        </button>
+      </div>
+    </section>
+
+    <!-- SCANNING PROGRESS INDICATOR -->
+    <section id="scanLoader" class="hidden hud-panel p-6 border-acid/50">
+      <div class="flex items-center justify-between font-mono text-xs text-acid mb-2">
+        <span id="scanStatusText">&gt; EXTRACTING FORENSIC SIGNALS...</span>
+        <span class="animate-pulse">PROCESSING</span>
+      </div>
+      <div class="w-full h-2 bg-black border border-acid/30 scan-bar"></div>
+    </section>
+
+    <!-- ERROR BANNER -->
+    <section id="errorBanner" class="hidden border border-crimson bg-crimson/10 p-4 font-mono text-xs text-crimson"></section>
+
+    <!-- VERDICT & TELEMETRY RESULTS SECTION -->
+    <section id="resultsSection" class="hidden space-y-5">
+      <!-- HIGH-IMPACT VERDICT CARD -->
+      <div id="verdictCard" class="hud-panel p-6 border-l-4">
+        <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-5">
+          <div class="space-y-2">
+            <div id="sampleTag" class="hidden inline-block px-2.5 py-0.5 font-mono text-[11px] bg-white/10 text-gray-200 border border-white/20"></div>
+            <div class="font-mono text-xs text-gray-400 tracking-widest">FINAL FUSION VERDICT</div>
+            <h2 id="verdictHeadline" class="font-display text-2xl sm:text-4xl font-extrabold tracking-tight"></h2>
+            <div id="verdictSub" class="font-mono text-xs text-gray-400"></div>
+            <div id="activeModalityPills" class="flex flex-wrap gap-2 pt-1"></div>
+          </div>
+
+          <div class="w-full lg:w-80 bg-black/60 border border-white/10 p-4 font-mono">
+            <div class="flex justify-between text-xs mb-1">
+              <span class="text-gray-400">AUTHENTICITY SCORE</span>
+              <span id="authScoreText" class="font-bold text-lg">0%</span>
+            </div>
+            <div class="w-full h-3 bg-gray-900 overflow-hidden border border-white/10">
+              <div id="authScoreBar" class="h-full transition-all duration-700" style="width: 0%"></div>
+            </div>
+            <div class="grid grid-cols-2 gap-2 mt-3 text-[11px]">
+              <div class="bg-white/[0.03] p-2 border border-white/5">
+                <div class="text-gray-500">MANIPULATION RISK</div>
+                <div id="manipRiskText" class="font-bold text-white mt-0.5">--</div>
+              </div>
+              <div class="bg-white/[0.03] p-2 border border-white/5">
+                <div class="text-gray-500">CONFIDENCE</div>
+                <div id="confText" class="font-bold text-white mt-0.5">--</div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- OOC CONFLICT BANNER -->
+        <div id="oocBanner" class="hidden mt-4 p-3.5 border border-crimson/70 bg-crimson/15 font-mono text-xs text-red-200"></div>
+      </div>
+
+      <!-- XGBOOST FEATURE ATTRIBUTIONS -->
+      <div id="attributionCard" class="hud-panel p-5">
+        <div class="font-mono text-xs text-acid tracking-widest mb-3">
+          // XGBOOST FEATURE ATTRIBUTION (RISK CONTRIBUTION BREAKDOWN)
+        </div>
+        <div id="attributionBars" class="space-y-2.5"></div>
+      </div>
+
+      <!-- MODALITY DEEP-DIVE CARDS -->
+      <div id="modalityDetails" class="space-y-5"></div>
+    </section>
+  </main>
+
+  <footer class="relative z-10 max-w-7xl mx-auto px-4 sm:px-6 py-8 border-t border-white/10 mt-10 flex flex-wrap items-center justify-between gap-3 font-mono text-[11px] text-gray-500">
+    <span>KAVACH X // MULTIMODAL MISINFORMATION &amp; DEEPFAKE DETECTION SYSTEM</span>
+    <span>DOOMSNIGHT ML SPRINT 2026 // 100% LOCAL ZERO-API ARCHITECTURE</span>
+  </footer>
+
+  <script>
+    /* ============================================================
+       1. PROCEDURAL WEB AUDIO ENGINE (ZERO EXTERNAL MP3 FILES)
+       ============================================================ */
+    class SoundFX {
+      constructor() {
+        this.enabled = false;
+        this.ctx = null;
+      }
+      init(enable) {
+        this.enabled = enable;
+        if (enable && !this.ctx) {
+          const AudioCtx = window.AudioContext || window.webkitAudioContext;
+          if (AudioCtx) this.ctx = new AudioCtx();
+        }
+        if (this.ctx && this.ctx.state === 'suspended') {
+          this.ctx.resume();
+        }
+        this.updateButton();
+      }
+      toggle() {
+        this.init(!this.enabled);
+        if (this.enabled) this.click();
+      }
+      updateButton() {
+        const btn = document.getElementById('soundToggleBtn');
+        if (!btn) return;
+        btn.textContent = this.enabled ? 'SFX: ON' : 'SFX: OFF';
+        btn.classList.toggle('text-acid', this.enabled);
+        btn.classList.toggle('border-acid/60', this.enabled);
+      }
+      tone(freq, duration = 0.08, type = 'sine', gainVal = 0.06, delay = 0) {
+        if (!this.enabled || !this.ctx) return;
+        const now = this.ctx.currentTime + delay;
+        const osc = this.ctx.createOscillator();
+        const gain = this.ctx.createGain();
+        osc.type = type;
+        osc.frequency.setValueAtTime(freq, now);
+        gain.gain.setValueAtTime(gainVal, now);
+        gain.gain.exponentialRampToValueAtTime(0.0001, now + duration);
+        osc.connect(gain);
+        gain.connect(this.ctx.destination);
+        osc.start(now);
+        osc.stop(now + duration);
+      }
+      click() { this.tone(780, 0.045, 'square', 0.03); }
+      scan() {
+        this.tone(420, 0.07, 'sawtooth', 0.03, 0);
+        this.tone(640, 0.09, 'sawtooth', 0.03, 0.08);
+      }
+      verdict(level) {
+        if (level === 'CRITICAL') {
+          this.tone(220, 0.16, 'sawtooth', 0.07, 0);
+          this.tone(180, 0.22, 'sawtooth', 0.07, 0.18);
+        } else if (level === 'ELEVATED') {
+          this.tone(440, 0.12, 'triangle', 0.06, 0);
+          this.tone(390, 0.15, 'triangle', 0.06, 0.14);
+        } else {
+          this.tone(523.25, 0.1, 'sine', 0.06, 0);
+          this.tone(659.25, 0.1, 'sine', 0.06, 0.1);
+          this.tone(783.99, 0.18, 'sine', 0.06, 0.2);
+        }
+      }
+    }
+    const sfx = new SoundFX();
+
+    /* ============================================================
+       2. TERMINAL BOOT-UP PRELOADER
+       ============================================================ */
+    const bootLines = [
+      '> INITIALISING KAVACH_X.SYS [BUILD 2026.12]',
+      '> MOUNTING ZERO-API FORENSIC KERNEL ... OK',
+      '> IMAGE FORENSICS (ELA / 2D FFT / EXIF) ... ONLINE',
+      '> VIDEO ENGINE (TEMPORAL FLICKER / CV2) ... ONLINE',
+      '> TEXT VERIFIER (STYLOMETRY / LIVE RAG) ... ONLINE',
+      '> FUSION CORE (XGBOOST LATE-FUSION) ... ARMED',
+    ];
+    (function runBootSequence() {
+      const container = document.getElementById('bootLogs');
+      const actions = document.getElementById('bootActions');
+      let idx = 0;
+      const timer = setInterval(() => {
+        if (idx >= bootLines.length) {
+          clearInterval(timer);
+          actions.classList.remove('opacity-0');
+          return;
+        }
+        const line = document.createElement('div');
+        line.textContent = bootLines[idx];
+        if (idx === bootLines.length - 1) line.className = 'text-white font-bold';
+        container.appendChild(line);
+        idx++;
+      }, 210);
+
+      const dismissBoot = (withSound) => {
+        sfx.init(withSound);
+        if (withSound) sfx.verdict('NOMINAL');
+        const ov = document.getElementById('bootOverlay');
+        ov.style.transition = 'opacity 0.35s ease';
+        ov.style.opacity = '0';
+        setTimeout(() => ov.remove(), 360);
+      };
+
+      document.getElementById('enterSoundBtn').addEventListener('click', () => dismissBoot(true));
+      document.getElementById('enterSilentBtn').addEventListener('click', () => dismissBoot(false));
+      document.getElementById('bootSkipBtn').addEventListener('click', () => dismissBoot(false));
+      document.getElementById('soundToggleBtn').addEventListener('click', () => sfx.toggle());
+    })();
+
+    /* ============================================================
+       3. INTERACTIVE CYBER-GRID & CLICK PULSE CANVAS
+       ============================================================ */
+    (function initCanvas() {
+      const canvas = document.getElementById('hudCanvas');
+      const ctx = canvas.getContext('2d');
+      let w = (canvas.width = window.innerWidth);
+      let h = (canvas.height = window.innerHeight);
+      const mouse = { x: -999, y: -999 };
+      const pulses = [];
+
+      window.addEventListener('resize', () => {
+        w = canvas.width = window.innerWidth;
+        h = canvas.height = window.innerHeight;
+      });
+      window.addEventListener('mousemove', (e) => {
+        mouse.x = e.clientX;
+        mouse.y = e.clientY;
+      });
+      window.addEventListener('click', (e) => {
+        pulses.push({ x: e.clientX, y: e.clientY, r: 4, alpha: 0.45 });
+      });
+
+      function draw() {
+        ctx.clearRect(0, 0, w, h);
+        const gap = 46;
+        ctx.strokeStyle = 'rgba(0, 255, 102, 0.05)';
+        ctx.lineWidth = 1;
+
+        for (let x = 0; x < w; x += gap) {
+          ctx.beginPath();
+          ctx.moveTo(x, 0);
+          ctx.lineTo(x, h);
+          ctx.stroke();
+        }
+        for (let y = 0; y < h; y += gap) {
+          ctx.beginPath();
+          ctx.moveTo(0, y);
+          ctx.lineTo(w, y);
+          ctx.stroke();
+        }
+
+        // Highlight grid nodes near cursor
+        for (let x = 0; x < w; x += gap) {
+          for (let y = 0; y < h; y += gap) {
+            const dist = Math.hypot(x - mouse.x, y - mouse.y);
+            if (dist < 140) {
+              const a = (1 - dist / 140) * 0.45;
+              ctx.fillStyle = `rgba(0, 255, 102, ${a.toFixed(3)})`;
+              ctx.fillRect(x - 1.5, y - 1.5, 3, 3);
+            }
+          }
+        }
+
+        // Expanding radar signal pulses
+        for (let i = pulses.length - 1; i >= 0; i--) {
+          const p = pulses[i];
+          p.r += 3.5;
+          p.alpha -= 0.014;
+          if (p.alpha <= 0) {
+            pulses.splice(i, 1);
+            continue;
+          }
+          ctx.beginPath();
+          ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2);
+          ctx.strokeStyle = `rgba(0, 255, 102, ${p.alpha.toFixed(3)})`;
+          ctx.lineWidth = 1.2;
+          ctx.stroke();
+        }
+        requestAnimationFrame(draw);
+      }
+      draw();
+    })();
+
+    /* ============================================================
+       4. TABS, DRAG-AND-DROP & HEALTH TELEMETRY
+       ============================================================ */
+    document.querySelectorAll('.tab-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        sfx.click();
+        const target = btn.dataset.tab;
+        document.querySelectorAll('.tab-btn').forEach((b) => b.classList.remove('active'));
+        btn.classList.add('active');
+        document.querySelectorAll('.tab-panel').forEach((p) => p.classList.add('hidden'));
+        document.getElementById(`panel-${target}`).classList.remove('hidden');
+      });
+    });
+
+    function wireDropzone(dropId, inputId, nameId) {
+      const zone = document.getElementById(dropId);
+      const input = document.getElementById(inputId);
+      const label = document.getElementById(nameId);
+      if (!zone || !input) return;
+
+      zone.addEventListener('click', () => { sfx.click(); input.click(); });
+      input.addEventListener('change', () => {
+        if (input.files && input.files[0]) {
+          label.textContent = `LOCKED: ${input.files[0].name} (${(input.files[0].size / 1024).toFixed(1)} KB)`;
+        }
+      });
+      zone.addEventListener('dragover', (e) => { e.preventDefault(); zone.classList.add('drag-active'); });
+      zone.addEventListener('dragleave', () => zone.classList.remove('drag-active'));
+      zone.addEventListener('drop', (e) => {
+        e.preventDefault();
+        zone.classList.remove('drag-active');
+        if (e.dataTransfer.files && e.dataTransfer.files[0]) {
+          input.files = e.dataTransfer.files;
+          label.textContent = `LOCKED: ${e.dataTransfer.files[0].name}`;
+          sfx.click();
+        }
+      });
+    }
+
+    wireDropzone('drop-image', 'input-image', 'name-image');
+    wireDropzone('drop-video', 'input-video', 'name-video');
+    wireDropzone('drop-f-image', 'input-f-image', 'name-f-image');
+    wireDropzone('drop-f-video', 'input-f-video', 'name-f-video');
+    wireDropzone('drop-f-audio', 'input-f-audio', 'name-f-audio');
+
+    (async function loadHealth() {
+      try {
+        const res = await fetch('/api/health');
+        const data = await res.json();
+        if (data.fusion_metrics && data.fusion_metrics.roc_auc) {
+          document.getElementById('benchAuc').textContent = Number(data.fusion_metrics.roc_auc).toFixed(3);
+          document.getElementById('benchF1').textContent = Number(data.fusion_metrics.f1).toFixed(3);
+        }
+        document.getElementById('benchEngine').textContent = data.xgboost_ready ? 'XGBOOST' : 'HEURISTIC';
+      } catch (e) {
+        console.warn('Health fetch failed:', e);
+      }
+    })();
+
+    /* ============================================================
+       5. API REQUESTS & LOADING STATES
+       ============================================================ */
+    function setLoading(active, msg = '> RUNNING MULTIMODAL FORENSIC ENGINE...') {
+      const loader = document.getElementById('scanLoader');
+      const err = document.getElementById('errorBanner');
+      err.classList.add('hidden');
+      if (active) {
+        document.getElementById('scanStatusText').textContent = msg;
+        loader.classList.remove('hidden');
+        sfx.scan();
+      } else {
+        loader.classList.add('hidden');
+      }
+    }
+
+    function showError(msg) {
+      const err = document.getElementById('errorBanner');
+      err.textContent = `⚠ ERROR // ${msg}`;
+      err.classList.remove('hidden');
+      sfx.verdict('CRITICAL');
+    }
+
+    async function executeScan(url, options, statusMsg) {
+      setLoading(true, statusMsg);
+      try {
+        const res = await fetch(url, options);
+        const data = await res.json();
+        if (!res.ok) {
+          throw new Error(data.detail || `Server responded with status ${res.status}`);
+        }
+        renderResults(data);
+      } catch (err) {
+        showError(err.message || 'Unexpected error during scan.');
+      } finally {
+        setLoading(false);
+      }
+    }
+
+    async function submitImage() {
+      const input = document.getElementById('input-image');
+      if (!input.files || !input.files[0]) return showError('Select or drop an image file first (or click LOAD SAMPLE).');
+      const fd = new FormData();
+      fd.append('file', input.files[0]);
+      await executeScan('/api/scan/image', { method: 'POST', body: fd }, '> COMPUTING ELA HEATMAP, 2D FFT SPECTRUM & EXIF AUDIT...');
+    }
+
+    async function submitVideo() {
+      const input = document.getElementById('input-video');
+      if (!input.files || !input.files[0]) return showError('Select or drop a video file first (or click LOAD SAMPLE).');
+      const fd = new FormData();
+      fd.append('file', input.files[0]);
+      fd.append('extract_audio', document.getElementById('video-extract-audio').checked ? 'true' : 'false');
+      await executeScan('/api/scan/video', { method: 'POST', body: fd }, '> SAMPLING VIDEO FRAMES, TEMPORAL FLICKER & AUDIO TRACK...');
+    }
+
+    async function submitText() {
+      const txt = document.getElementById('input-text').value.trim();
+      if (!txt) return showError('Enter a headline or text claim first (or click LOAD SAMPLE).');
+      const fd = new FormData();
+      fd.append('text', txt);
+      fd.append('enable_live_search', document.getElementById('text-live-search').checked ? 'true' : 'false');
+      await executeScan('/api/scan/text', { method: 'POST', body: fd }, '> EXTRACTING STYLOMETRY & QUERYING LIVE SOURCES...');
+    }
+
+    async function submitFusion() {
+      const fImg = document.getElementById('input-f-image').files[0];
+      const fVid = document.getElementById('input-f-video').files[0];
+      const fAud = document.getElementById('input-f-audio').files[0];
+      const fTxt = document.getElementById('input-f-text').value.trim();
+      if (!fImg && !fVid && !fAud && !fTxt) {
+        return showError('Provide at least one modality (or click LOAD SAMPLE).');
+      }
+      const fd = new FormData();
+      if (fImg) fd.append('image', fImg);
+      if (fVid) fd.append('video', fVid);
+      if (fAud) fd.append('audio', fAud);
+      fd.append('text', fTxt);
+      fd.append('enable_live_search', document.getElementById('fusion-live-search').checked ? 'true' : 'false');
+      await executeScan('/api/scan/fusion', { method: 'POST', body: fd }, '> FUSING MULTIMODAL VECTORS IN XGBOOST CORE...');
+    }
+
+    async function runDemo(mode) {
+      await executeScan(`/api/demo/${mode}`, { method: 'POST' }, `> LOADING LOCAL SAMPLE [${mode.toUpperCase()}] & RUNNING FORENSICS...`);
+    }
+
+    /* ============================================================
+       6. VERDICT & XAI RENDERER
+       ============================================================ */
+    function escapeHtml(str) {
+      return String(str)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
+    }
+
+    function buildTimelineSvg(timestamps, scores) {
+      if (!timestamps || timestamps.length < 2) return '';
+      const W = 680, H = 190, padL = 40, padR = 16, padT = 18, padB = 28;
+      const plotW = W - padL - padR;
+      const plotH = H - padT - padB;
+      const maxT = Math.max(...timestamps, 0.1);
+
+      const pts = timestamps.map((t, i) => {
+        const x = padL + (t / maxT) * plotW;
+        const y = padT + (1 - Math.min(Math.max(scores[i], 0), 1)) * plotH;
+        return `${x.toFixed(1)},${y.toFixed(1)}`;
+      }).join(' ');
+
+      const threshY = (padT + (1 - 0.55) * plotH).toFixed(1);
+      return `
+        <svg viewBox="0 0 ${W} ${H}" class="w-full h-auto bg-black/70 border border-white/10">
+          <line x1="${padL}" y1="${threshY}" x2="${W - padR}" y2="${threshY}" stroke="#FF2A2A" stroke-dasharray="5,4" stroke-width="1.2" />
+          <text x="${W - padR - 4}" y="${Number(threshY) - 5}" fill="#FF2A2A" font-size="10" font-family="JetBrains Mono" text-anchor="end">RISK THRESHOLD (0.55)</text>
+          <polyline fill="none" stroke="#00FF66" stroke-width="2.2" points="${pts}" />
+          <text x="${padL}" y="${H - 8}" fill="#7C8F87" font-size="10" font-family="JetBrains Mono">0.0s</text>
+          <text x="${W - padR}" y="${H - 8}" fill="#7C8F87" font-size="10" font-family="JetBrains Mono" text-anchor="end">${maxT.toFixed(2)}s</text>
+          <text x="6" y="${padT + 8}" fill="#7C8F87" font-size="10" font-family="JetBrains Mono">1.0</text>
+          <text x="6" y="${H - padB}" fill="#7C8F87" font-size="10" font-family="JetBrains Mono">0.0</text>
+        </svg>
+      `;
+    }
+
+    function renderResults(data) {
+      const section = document.getElementById('resultsSection');
+      section.classList.remove('hidden');
+
+      const fusion = data.fusion || {};
+      const level = data.threat_level || 'NOMINAL';
+      const authScore = Number(fusion.authenticity_score ?? 50);
+      const manipProb = Number(fusion.manipulation_prob ?? 0.5);
+      const conf = Number(fusion.confidence ?? 0) * 100;
+
+      // Update Sticky Top HUD Threat Badge
+      const badge = document.getElementById('threatBadge');
+      const card = document.getElementById('verdictCard');
+      const headline = document.getElementById('verdictHeadline');
+      const scoreBar = document.getElementById('authScoreBar');
+      const scoreText = document.getElementById('authScoreText');
+
+      let accentHex = '#00FF66';
+      let headlineText = 'AUTHENTIC';
+      badge.className = 'px-3 py-1.5 font-bold tracking-wider transition-all border ';
+      if (level === 'CRITICAL') {
+        accentHex = '#FF2A2A';
+        headlineText = 'DEEPFAKE / MISINFO DETECTED';
+        badge.textContent = 'THREAT LEVEL: CRITICAL';
+        badge.className += 'border-crimson bg-crimson/20 text-crimson animate-pulse';
+      } else if (level === 'ELEVATED') {
+        accentHex = '#FFB800';
+        headlineText = 'SUSPICIOUS // VERIFY MANUALLY';
+        badge.textContent = 'THREAT LEVEL: ELEVATED';
+        badge.className += 'border-amber bg-amber/20 text-amber';
+      } else {
+        badge.textContent = 'THREAT LEVEL: NOMINAL';
+        badge.className += 'border-acid/40 bg-acid/10 text-acid';
+      }
+
+      sfx.verdict(level);
+
+      card.style.borderLeftColor = accentHex;
+      headline.textContent = headlineText;
+      headline.style.color = accentHex;
+      document.getElementById('verdictSub').textContent = `${fusion.verdict || ''}  •  ENGINE: ${fusion.model_used || 'XGBoost'}`;
+
+      const sampleTag = document.getElementById('sampleTag');
+      if (data.sample_meta && data.sample_meta.label) {
+        sampleTag.textContent = data.sample_meta.label;
+        sampleTag.classList.remove('hidden');
+      } else {
+        sampleTag.classList.add('hidden');
+      }
+
+      const pills = document.getElementById('activeModalityPills');
+      pills.innerHTML = (fusion.active_modalities || [])
+        .map((m) => `<span class="px-2.5 py-0.5 font-mono text-[11px] border border-acid/40 bg-acid/10 text-acid">${escapeHtml(m.toUpperCase())}</span>`)
+        .join('');
+
+      scoreText.textContent = `${authScore.toFixed(1)}%`;
+      scoreText.style.color = accentHex;
+      scoreBar.style.width = `${Math.max(4, Math.min(100, authScore))}%`;
+      scoreBar.style.backgroundColor = accentHex;
+      document.getElementById('manipRiskText').textContent = `${(manipProb * 100).toFixed(1)}%`;
+      document.getElementById('confText').textContent = `${conf.toFixed(1)}%`;
+
+      // Out-of-Context Banner
+      const oocBanner = document.getElementById('oocBanner');
+      if (data.text && data.text.ooc_mismatch_flag) {
+        oocBanner.innerHTML = `<strong>⚠ OUT-OF-CONTEXT (OOC) CONFLICT DETECTED:</strong> ${escapeHtml(data.text.ooc_reason)}`;
+        oocBanner.classList.remove('hidden');
+      } else {
+        oocBanner.classList.add('hidden');
+      }
+
+      // Feature Attributions
+      const attrBox = document.getElementById('attributionBars');
+      const attrs = fusion.attributions || {};
+      const entries = Object.entries(attrs);
+      if (entries.length) {
+        attrBox.innerHTML = entries.map(([label, val]) => {
+          const pct = Math.min(100, Math.round(Number(val) * 100));
+          const col = val >= 0.45 ? '#FF2A2A' : (val >= 0.28 ? '#FFB800' : '#00FF66');
+          return `
+            <div class="font-mono text-xs">
+              <div class="flex justify-between text-gray-300 mb-1">
+                <span>${escapeHtml(label)}</span>
+                <span style="color:${col}">${Number(val).toFixed(3)}</span>
+              </div>
+              <div class="w-full h-1.5 bg-black border border-white/10">
+                <div class="h-full" style="width:${pct}%; background:${col}"></div>
+              </div>
+            </div>`;
+        }).join('');
+      } else {
+        attrBox.innerHTML = '<div class="font-mono text-xs text-gray-500">No feature attributions returned.</div>';
+      }
+
+      // Modality Details
+      const details = document.getElementById('modalityDetails');
+      details.innerHTML = '';
+
+      // IMAGE PANEL
+      if (data.image) {
+        const img = data.image;
+        const exifMarkers = (img.exif && img.exif.ai_markers && img.exif.ai_markers.length)
+          ? `<div class="mt-3 p-2.5 border border-crimson/60 bg-crimson/10 font-mono text-xs text-crimson">AI GENERATOR METADATA SIGNATURE: ${escapeHtml(img.exif.ai_markers.join(', '))}</div>`
+          : '';
+        const exifPreview = img.exif && img.exif.tags_preview && Object.keys(img.exif.tags_preview).length
+          ? `<pre class="mt-3 p-3 bg-black/80 border border-white/10 font-mono text-[11px] text-gray-300 overflow-x-auto">${escapeHtml(JSON.stringify(img.exif.tags_preview, null, 2))}</pre>`
+          : `<div class="mt-2 font-mono text-[11px] text-gray-500">EXIF Status: No camera EXIF tags detected.</div>`;
+
+        details.innerHTML += `
+          <div class="hud-panel p-5 space-y-4">
+            <div class="font-mono text-xs text-acid tracking-widest">// 01 IMAGE FORENSICS TELEMETRY (${escapeHtml(img.dimensions)})</div>
+            <div class="grid grid-cols-2 md:grid-cols-4 gap-3 font-mono text-xs">
+              <div class="bg-black/60 border border-white/10 p-3"><div class="text-gray-500">ELA ANOMALY</div><div class="text-white font-bold text-base mt-0.5">${Number(img.ela_score).toFixed(3)}</div></div>
+              <div class="bg-black/60 border border-white/10 p-3"><div class="text-gray-500">2D FFT ARTIFACT</div><div class="text-white font-bold text-base mt-0.5">${Number(img.fft_anomaly).toFixed(3)}</div></div>
+              <div class="bg-black/60 border border-white/10 p-3"><div class="text-gray-500">NOISE RESIDUAL</div><div class="text-white font-bold text-base mt-0.5">${Number(img.noise_anomaly).toFixed(3)}</div></div>
+              <div class="bg-black/60 border border-white/10 p-3"><div class="text-gray-500">METADATA RISK</div><div class="text-white font-bold text-base mt-0.5">${Number(img.metadata_risk).toFixed(3)}</div></div>
+            </div>
+            <div class="grid grid-cols-1 md:grid-cols-3 gap-3">
+              ${img.original_b64 ? `<div class="bg-black/70 border border-white/10 p-2"><img src="${img.original_b64}" class="w-full h-48 object-contain" /><div class="font-mono text-[10px] text-gray-400 mt-1.5 text-center">ORIGINAL INPUT</div></div>` : ''}
+              ${img.ela_heatmap_b64 ? `<div class="bg-black/70 border border-white/10 p-2"><img src="${img.ela_heatmap_b64}" class="w-full h-48 object-contain" /><div class="font-mono text-[10px] text-acid mt-1.5 text-center">ELA COMPRESSION HEATMAP</div></div>` : ''}
+              ${img.fft_spectrum_b64 ? `<div class="bg-black/70 border border-white/10 p-2"><img src="${img.fft_spectrum_b64}" class="w-full h-48 object-contain" /><div class="font-mono text-[10px] text-acid mt-1.5 text-center">2D FFT LOG-SPECTRUM</div></div>` : ''}
+            </div>
+            ${exifMarkers}
+            ${exifPreview}
+          </div>`;
+      }
+
+      // VIDEO PANEL
+      if (data.video) {
+        const vid = data.video;
+        const framesHtml = (vid.sample_frames || []).map((f) => `
+          <div class="bg-black/70 border border-white/10 p-1.5">
+            <img src="${f.image_b64}" class="w-full h-28 object-cover" />
+            <div class="font-mono text-[10px] text-gray-400 mt-1 text-center">t = ${Number(f.timestamp).toFixed(2)}s</div>
+          </div>`).join('');
+
+        details.innerHTML += `
+          <div class="hud-panel p-5 space-y-4">
+            <div class="font-mono text-xs text-acid tracking-widest">// 02 VIDEO TEMPORAL TELEMETRY (${vid.frames_analyzed || 0} FRAMES • ${vid.duration_sec || 0}s)</div>
+            <div class="grid grid-cols-2 md:grid-cols-4 gap-3 font-mono text-xs">
+              <div class="bg-black/60 border border-white/10 p-3"><div class="text-gray-500">VIDEO RISK</div><div class="text-white font-bold text-base mt-0.5">${Number(vid.video_manipulation_prob || 0).toFixed(3)}</div></div>
+              <div class="bg-black/60 border border-white/10 p-3"><div class="text-gray-500">TEMPORAL FLICKER</div><div class="text-white font-bold text-base mt-0.5">${Number(vid.temporal_flicker || 0).toFixed(3)}</div></div>
+              <div class="bg-black/60 border border-white/10 p-3"><div class="text-gray-500">SHARPNESS VAR</div><div class="text-white font-bold text-base mt-0.5">${Number(vid.sharpness_variance || 0).toFixed(3)}</div></div>
+              <div class="bg-black/60 border border-white/10 p-3"><div class="text-gray-500">FACE RATIO</div><div class="text-white font-bold text-base mt-0.5">${Number(vid.face_detection_ratio || 0).toFixed(2)}</div></div>
+            </div>
+            ${buildTimelineSvg(vid.timestamps, vid.anomaly_scores)}
+            ${framesHtml ? `<div class="grid grid-cols-2 md:grid-cols-4 gap-3">${framesHtml}</div>` : ''}
+          </div>`;
+      }
+
+      // AUDIO PANEL
+      if (data.audio && !data.audio.error) {
+        const aud = data.audio;
+        details.innerHTML += `
+          <div class="hud-panel p-5 space-y-4">
+            <div class="font-mono text-xs text-acid tracking-widest">// AUDIO SPECTRAL DSP TELEMETRY (${aud.sample_rate} Hz • ${aud.duration_sec}s)</div>
+            <div class="grid grid-cols-2 md:grid-cols-4 gap-3 font-mono text-xs">
+              <div class="bg-black/60 border border-white/10 p-3"><div class="text-gray-500">AUDIO RISK</div><div class="text-white font-bold text-base mt-0.5">${Number(aud.audio_manipulation_prob).toFixed(3)}</div></div>
+              <div class="bg-black/60 border border-white/10 p-3"><div class="text-gray-500">HF CUTOFF</div><div class="text-white font-bold text-base mt-0.5">${Number(aud.hf_cutoff_anomaly).toFixed(3)}</div></div>
+              <div class="bg-black/60 border border-white/10 p-3"><div class="text-gray-500">SPECTRAL FLATNESS</div><div class="text-white font-bold text-base mt-0.5">${Number(aud.spectral_flatness).toFixed(3)}</div></div>
+              <div class="bg-black/60 border border-white/10 p-3"><div class="text-gray-500">ENVELOPE JITTER</div><div class="text-white font-bold text-base mt-0.5">${Number(aud.envelope_jitter_anomaly).toFixed(3)}</div></div>
+            </div>
+            ${aud.spectrogram_b64 ? `<img src="${aud.spectrogram_b64}" class="w-full max-h-56 object-contain bg-black border border-white/10" />` : ''}
+          </div>`;
+      }
+
+      // TEXT & CROSS-MODAL PANEL
+      if (data.text) {
+        const txt = data.text;
+        const hits = (txt.stylometry && txt.stylometry.sensational_hits || []);
+        const sources = txt.sources || [];
+        const srcHtml = sources.length
+          ? sources.map((s) => `
+              <li class="border-l-2 border-acid/40 pl-3 py-1">
+                <a href="${escapeHtml(s.url)}" target="_blank" rel="noopener" class="text-acid hover:underline font-bold">${escapeHtml(s.title)}</a>
+                <span class="text-gray-500 text-[10px] ml-1">[${escapeHtml(s.source)}]</span>
+                <div class="text-gray-400 text-xs mt-0.5">${escapeHtml(s.snippet)}</div>
+              </li>`).join('')
+          : '<li class="text-gray-500">No live corroboration sources retrieved (offline or live search disabled).</li>';
+
+        details.innerHTML += `
+          <div class="hud-panel p-5 space-y-4">
+            <div class="font-mono text-xs text-acid tracking-widest">// 03 TEXT &amp; CROSS-MODAL VERIFICATION</div>
+            ${data.sample_meta && data.sample_meta.text ? `<div class="p-3 bg-black/70 border border-white/10 font-mono text-xs text-gray-200">CLAIM: "${escapeHtml(data.sample_meta.text)}"</div>` : ''}
+            <div class="grid grid-cols-2 md:grid-cols-4 gap-3 font-mono text-xs">
+              <div class="bg-black/60 border border-white/10 p-3"><div class="text-gray-500">TEXT MISINFO RISK</div><div class="text-white font-bold text-base mt-0.5">${Number(txt.text_misinfo_prob).toFixed(3)}</div></div>
+              <div class="bg-black/60 border border-white/10 p-3"><div class="text-gray-500">STYLOMETRY RISK</div><div class="text-white font-bold text-base mt-0.5">${Number(txt.stylometry.stylometry_risk).toFixed(3)}</div></div>
+              <div class="bg-black/60 border border-white/10 p-3"><div class="text-gray-500">SOURCE SIMILARITY</div><div class="text-white font-bold text-base mt-0.5">${Number(txt.semantic_similarity).toFixed(3)}</div></div>
+              <div class="bg-black/60 border border-white/10 p-3"><div class="text-gray-500">OOC MISMATCH</div><div class="text-white font-bold text-base mt-0.5">${Number(txt.crossmodal_mismatch_score).toFixed(3)}</div></div>
+            </div>
+            <div class="font-mono text-xs text-gray-300"><strong>ASSESSMENT:</strong> ${escapeHtml(txt.ooc_reason)}</div>
+            ${hits.length ? `<div class="font-mono text-xs text-amber">FLAGGED TRIGGERS: ${hits.map((h) => `<span class="px-1.5 py-0.5 bg-amber/15 border border-amber/40 mr-1">${escapeHtml(h)}</span>`).join('')}</div>` : ''}
+            <div>
+              <div class="font-mono text-[11px] text-gray-400 mb-2">RETRIEVED CORROBORATION SOURCES:</div>
+              <ul class="space-y-2 font-mono text-xs">${srcHtml}</ul>
+            </div>
+          </div>`;
+      }
+
+      section.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+  </script>
+</body>
+</html>

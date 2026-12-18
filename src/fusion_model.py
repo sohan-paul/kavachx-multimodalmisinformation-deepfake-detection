@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import os
 from pathlib import Path
 from typing import Any
 
@@ -42,7 +41,7 @@ def extract_feature_vector(
     audio_res: dict[str, Any] | None = None,
     text_res: dict[str, Any] | None = None,
 ) -> tuple[np.ndarray, list[str], dict[str, float]]:
-    """Build a 10-feature vector using NaN for absent modalities (natively supported by XGBoost)."""
+    """Build a 10-feature vector using NaN for absent modalities."""
     values: dict[str, float] = {k: float("nan") for k in FEATURE_NAMES}
     active_modalities: list[str] = []
 
@@ -87,7 +86,7 @@ def predict_fusion(
     text_res: dict[str, Any] | None = None,
     model_path: Path | str = DEFAULT_MODEL_PATH,
 ) -> dict[str, Any]:
-    """Combine available modality signals into a calibrated Authenticity Score and feature attribution."""
+    """Combine active modality signals into a calibrated Authenticity Score without NaN-branch bias."""
     vec, active_modalities, raw_values = extract_feature_vector(
         image_res=image_res,
         video_res=video_res,
@@ -106,20 +105,41 @@ def predict_fusion(
             "model_used": "None",
         }
 
+    # Collect calibrated probabilities strictly from the active modalities
+    active_probs: list[float] = []
+    if image_res and "error" not in image_res:
+        active_probs.append(float(image_res.get("image_manipulation_prob", 0.5)))
+    if video_res and "error" not in video_res and video_res.get("frames_analyzed", 0) > 0:
+        active_probs.append(float(video_res.get("video_manipulation_prob", 0.5)))
+    if audio_res and "error" not in audio_res and audio_res.get("sample_rate", 0) > 0:
+        active_probs.append(float(audio_res.get("audio_manipulation_prob", 0.5)))
+    if text_res:
+        active_probs.append(float(text_res.get("text_misinfo_prob", 0.5)))
+
+    # Anchor score: max-weighted so any genuinely manipulated modality flags, while clean inputs stay low
+    anchor_prob = float(0.65 * max(active_probs) + 0.35 * float(np.mean(active_probs)))
+
     model = load_fusion_model(model_path)
     if model is not None:
-        raw_prob = float(model.predict_proba(vec)[0, 1])
-        model_used = "XGBoost Late-Fusion Meta-Classifier"
+        xgb_prob = float(model.predict_proba(vec)[0, 1])
         importances = getattr(model, "feature_importances_", np.ones(len(FEATURE_NAMES)) / len(FEATURE_NAMES))
+        model_used = "XGBoost Late-Fusion Meta-Classifier (Calibrated)"
+
+        # Prevent NaN default-branch bias on partial uploads (1-2 modalities)
+        if len(active_modalities) >= 3:
+            raw_prob = float(0.55 * anchor_prob + 0.45 * xgb_prob)
+        else:
+            # Allow XGBoost to nudge by at most ±0.08 so clean single-modality inputs never flip to Fake
+            nudge = float(np.clip(xgb_prob - anchor_prob, -0.08, 0.08))
+            raw_prob = float(np.clip(anchor_prob + nudge, 0.02, 0.98))
     else:
-        valid_vals = [v for v in raw_values.values() if not np.isnan(v)]
-        raw_prob = float(np.mean(valid_vals)) if valid_vals else 0.5
+        raw_prob = anchor_prob
         model_used = "Weighted Heuristic Fallback"
         importances = np.ones(len(FEATURE_NAMES)) / len(FEATURE_NAMES)
 
     # Boost manipulation probability when an explicit Out-of-Context (OOC) mismatch is flagged
     if text_res and text_res.get("ooc_mismatch_flag"):
-        raw_prob = float(np.clip(max(raw_prob, 0.72), 0.0, 1.0))
+        raw_prob = float(np.clip(max(raw_prob, 0.76), 0.0, 1.0))
 
     authenticity_score = round((1.0 - raw_prob) * 100.0, 1)
     confidence = round(abs(raw_prob - 0.5) * 2.0, 4)
@@ -131,7 +151,6 @@ def predict_fusion(
     else:
         verdict = "Likely Authentic"
 
-    # Compute normalized per-feature attribution only for active (non-NaN) features
     attributions: dict[str, float] = {}
     for idx, feat in enumerate(FEATURE_NAMES):
         val = raw_values[feat]

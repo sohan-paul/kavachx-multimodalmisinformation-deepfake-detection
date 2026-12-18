@@ -7,19 +7,28 @@ import cv2
 import numpy as np
 
 
-def _load_face_cascade() -> cv2.CascadeClassifier:
-    cascade_path = os.path.join(cv2.data.haarcascades, "haarcascade_frontalface_default.xml")
-    return cv2.CascadeClassifier(cascade_path)
+def _load_face_cascade() -> cv2.CascadeClassifier | None:
+    """Safely load OpenCV's frontal face Haar cascade if bundled and readable."""
+    data_mod = getattr(cv2, "data", None)
+    haarcascades_dir = getattr(data_mod, "haarcascades", None) if data_mod is not None else None
+    if not haarcascades_dir:
+        return None
+    cascade_path = os.path.join(haarcascades_dir, "haarcascade_frontalface_default.xml")
+    if not os.path.isfile(cascade_path):
+        return None
+    cascade = cv2.CascadeClassifier(cascade_path)
+    return None if cascade.empty() else cascade
 
 
 def analyze_video(video_path: str, max_frames: int = 36) -> dict[str, Any]:
     """Sample frames from a video and compute temporal flicker, sharpness, and face anomalies."""
-    cap = cv2.VideoCapture(video_path)
+    cap = cv2.VideoCapture(str(video_path))
     if not cap.isOpened():
         return {
             "error": "Unable to open video file.",
             "frames_analyzed": 0,
             "duration_sec": 0.0,
+            "fps": 0.0,
             "video_manipulation_prob": 0.5,
             "temporal_flicker": 0.5,
             "sharpness_variance": 0.5,
@@ -29,13 +38,13 @@ def analyze_video(video_path: str, max_frames: int = 36) -> dict[str, Any]:
             "sample_frames": [],
         }
 
-    fps = float(cap.get(cv2.CAP_PROP_FPS) or 24.0)
+    raw_fps = float(cap.get(cv2.CAP_PROP_FPS) or 0.0)
+    fps = raw_fps if (raw_fps > 0.0 and not np.isnan(raw_fps)) else 24.0
     total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
-    duration_sec = (total_frames / fps) if fps > 0 else 0.0
-
+    duration_sec = (total_frames / fps) if total_frames > 0 else 0.0
     step = max(1, total_frames // max_frames) if total_frames > 0 else 1
-    face_cascade = _load_face_cascade()
 
+    face_cascade = _load_face_cascade()
     timestamps: list[float] = []
     frame_scores: list[float] = []
     lap_vars: list[float] = []
@@ -45,52 +54,72 @@ def analyze_video(video_path: str, max_frames: int = 36) -> dict[str, Any]:
     diffs: list[float] = []
     faces_found = 0
     sampled = 0
-    frame_idx = 0
 
-    while sampled < max_frames:
-        cap.set(cv2.CAP_PROP_POS_FRAMES, frame_idx)
-        ok, frame_bgr = cap.read()
-        if not ok or frame_bgr is None:
-            break
+    def _process_frame(frame_bgr: np.ndarray, idx: int) -> None:
+        nonlocal prev_gray, faces_found, sampled
 
         frame_rgb = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2RGB)
         resized_rgb = cv2.resize(frame_rgb, (320, 180), interpolation=cv2.INTER_AREA)
-        gray = cv2.cvtColor(resized_rgb, cv2.COLOR_RGB2GRAY).astype(np.float32)
+        gray_u8 = cv2.cvtColor(resized_rgb, cv2.COLOR_RGB2GRAY)
+        gray_f32 = gray_u8.astype(np.float32)
 
-        lap_var = float(cv2.Laplacian(gray, cv2.CV_32F).var())
+        lap_var = float(cv2.Laplacian(gray_u8, cv2.CV_64F).var())
         lap_vars.append(lap_var)
 
-        faces = face_cascade.detectMultiScale(
-            gray.astype(np.uint8),
-            scaleFactor=1.15,
-            minNeighbors=4,
-            minSize=(28, 28),
-        )
-        has_face = len(faces) > 0
-        if has_face:
-            faces_found += 1
+        if face_cascade is not None:
+            try:
+                faces = face_cascade.detectMultiScale(
+                    gray_u8,
+                    scaleFactor=1.15,
+                    minNeighbors=4,
+                    minSize=(28, 28),
+                )
+                if len(faces) > 0:
+                    faces_found += 1
+            except cv2.error:
+                pass
 
         if prev_gray is not None:
-            frame_diff = float(np.mean(np.abs(gray - prev_gray)))
+            frame_diff = float(np.mean(np.abs(gray_f32 - prev_gray)))
             diffs.append(frame_diff)
         else:
             frame_diff = 0.0
 
-        # Local anomaly estimate combining sudden frame delta and edge-sharpness shift
         sharp_norm = float(np.clip(lap_var / 900.0, 0.0, 1.0))
         diff_norm = float(np.clip(frame_diff / 35.0, 0.0, 1.0))
         local_score = float(np.clip(0.55 * diff_norm + 0.45 * (1.0 - sharp_norm), 0.0, 1.0))
 
-        ts = round(frame_idx / fps, 2) if fps > 0 else float(sampled)
+        ts = round(idx / fps, 2)
         timestamps.append(ts)
         frame_scores.append(round(local_score, 4))
 
         if len(sample_frames) < 4 and sampled % max(1, max_frames // 4) == 0:
             sample_frames.append((ts, resized_rgb))
 
-        prev_gray = gray
+        prev_gray = gray_f32
         sampled += 1
-        frame_idx += step
+
+    # Read sequentially for short/medium clips to avoid H.264 frame-seek issues
+    if total_frames <= 0 or total_frames <= 600:
+        idx = 0
+        while sampled < max_frames:
+            ok, frame_bgr = cap.read()
+            if not ok or frame_bgr is None:
+                break
+            if idx % step == 0:
+                _process_frame(frame_bgr, idx)
+            idx += 1
+        if duration_sec == 0.0 and idx > 0:
+            duration_sec = idx / fps
+    else:
+        frame_idx = 0
+        while sampled < max_frames and frame_idx < total_frames:
+            cap.set(cv2.CAP_PROP_POS_FRAMES, frame_idx)
+            ok, frame_bgr = cap.read()
+            if not ok or frame_bgr is None:
+                break
+            _process_frame(frame_bgr, frame_idx)
+            frame_idx += step
 
     cap.release()
 
@@ -99,6 +128,7 @@ def analyze_video(video_path: str, max_frames: int = 36) -> dict[str, Any]:
             "error": "No frames could be decoded from video.",
             "frames_analyzed": 0,
             "duration_sec": round(duration_sec, 2),
+            "fps": round(fps, 2),
             "video_manipulation_prob": 0.5,
             "temporal_flicker": 0.5,
             "sharpness_variance": 0.5,
@@ -108,8 +138,8 @@ def analyze_video(video_path: str, max_frames: int = 36) -> dict[str, Any]:
             "sample_frames": [],
         }
 
-    diff_arr = np.asarray(diffs, dtype=np.float32) if diffs else np.asarray([0.0], dtype=np.float32)
-    lap_arr = np.asarray(lap_vars, dtype=np.float32)
+    diff_arr = np.asarray(diffs, dtype=np.float64) if diffs else np.asarray([0.0], dtype=np.float64)
+    lap_arr = np.asarray(lap_vars, dtype=np.float64)
 
     temporal_flicker = float(np.clip(np.std(diff_arr) / 18.0, 0.0, 1.0))
     sharpness_variance = float(np.clip((np.std(lap_arr) / (np.mean(lap_arr) + 1e-6)) / 1.5, 0.0, 1.0))

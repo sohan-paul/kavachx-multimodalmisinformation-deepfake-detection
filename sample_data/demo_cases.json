@@ -1,0 +1,37 @@
+{
+  "Out-of-Context News (Real 2019 Photo + Fake 2026 Claim)": {
+    "description": "Authentic 2019 camera photo paired with a sensational 2026 breaking-news caption.",
+    "image": "sample_data/authentic_news_photo.jpg",
+    "video": null,
+    "audio": null,
+    "text": "BREAKING!! Shocking leaked 2026 flood disaster photo from downtown \u2014 share immediately before deleted!!"
+  },
+  "Manipulated / AI-Spliced Image": {
+    "description": "Spliced image with ELA compression mismatch, frequency artifacts, and AI software metadata.",
+    "image": "sample_data/manipulated_deepfake_sample.jpg",
+    "video": null,
+    "audio": null,
+    "text": "Viral image claims to show an undisclosed prototype spotted today."
+  },
+  "Deepfake-Style Video Clip": {
+    "description": "Short video containing mid-clip temporal flicker and sharpness inconsistencies.",
+    "image": null,
+    "video": "sample_data/suspicious_deepfake_clip.mp4",
+    "audio": null,
+    "text": ""
+  },
+  "Synthetic Voice Clone Audio": {
+    "description": "Audio sample exhibiting high-frequency vocoder cutoff and unnaturally flat RMS cadence.",
+    "image": null,
+    "video": null,
+    "audio": "sample_data/synthetic_voice_sample.wav",
+    "text": ""
+  },
+  "Authentic Baseline (Low False-Positive Test)": {
+    "description": "Genuine 2019 photo paired with an accurate, non-sensational 2019 caption and natural audio.",
+    "image": "sample_data/authentic_news_photo.jpg",
+    "video": null,
+    "audio": "sample_data/authentic_audio_sample.wav",
+    "text": "Municipal engineering team completed routine drainage inspection in August 2019."
+  }
+}

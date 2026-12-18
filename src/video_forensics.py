@@ -8,7 +8,6 @@ import numpy as np
 
 
 def _load_face_cascade() -> cv2.CascadeClassifier | None:
-    """Safely load OpenCV's frontal face Haar cascade if bundled and readable."""
     data_mod = getattr(cv2, "data", None)
     haarcascades_dir = getattr(data_mod, "haarcascades", None) if data_mod is not None else None
     if not haarcascades_dir:
@@ -21,7 +20,7 @@ def _load_face_cascade() -> cv2.CascadeClassifier | None:
 
 
 def analyze_video(video_path: str, max_frames: int = 36) -> dict[str, Any]:
-    """Sample frames and detect sudden deepfake flicker/sharpness jumps without penalizing hazy camera footage."""
+    """Detect deepfake flicker, sharpness jumps, AND over-denoised AI video generation."""
     cap = cv2.VideoCapture(str(video_path))
     if not cap.isOpened():
         return {
@@ -49,6 +48,7 @@ def analyze_video(video_path: str, max_frames: int = 36) -> dict[str, Any]:
     frame_scores: list[float] = []
     log_laps: list[float] = []
     diffs: list[float] = []
+    smooth_ratios: list[float] = []
     sample_frames: list[tuple[float, np.ndarray]] = []
 
     prev_gray: np.ndarray | None = None
@@ -69,14 +69,19 @@ def analyze_video(video_path: str, max_frames: int = 36) -> dict[str, Any]:
         log_lap = float(np.log1p(max(lap_var, 0.0)))
         log_laps.append(log_lap)
 
+        # Measure AI over-denoising (high edge contrast with abnormally low flat-region sensor grain)
+        hp = gray_f32 - cv2.GaussianBlur(gray_f32, (3, 3), 0)
+        gx = cv2.Sobel(gray_f32, cv2.CV_32F, 1, 0, ksize=3)
+        gy = cv2.Sobel(gray_f32, cv2.CV_32F, 0, 1, ksize=3)
+        edge_mag = np.sqrt(gx * gx + gy * gy)
+        flat_mask = edge_mag < float(np.percentile(edge_mag, 45))
+        flat_grain = float(np.std(hp[flat_mask])) if np.any(flat_mask) else float(np.std(hp))
+        strong_edge = float(np.percentile(edge_mag, 90)) + 1e-6
+        smooth_ratios.append(strong_edge / (flat_grain * 45.0 + 1.0))
+
         if face_cascade is not None:
             try:
-                faces = face_cascade.detectMultiScale(
-                    gray_u8,
-                    scaleFactor=1.15,
-                    minNeighbors=4,
-                    minSize=(28, 28),
-                )
+                faces = face_cascade.detectMultiScale(gray_u8, scaleFactor=1.15, minNeighbors=4, minSize=(28, 28))
                 if len(faces) > 0:
                     faces_found += 1
             except cv2.error:
@@ -88,13 +93,13 @@ def analyze_video(video_path: str, max_frames: int = 36) -> dict[str, Any]:
         else:
             frame_diff = 0.0
 
-        # Measure abrupt frame-to-frame jumps (real hazy/handheld footage changes smoothly)
         sharp_jump = abs(log_lap - prev_log_lap) if prev_log_lap is not None else 0.0
         diff_jump = abs(frame_diff - prev_diff) if prev_diff is not None else 0.0
 
-        sharp_jump_norm = float(np.clip((sharp_jump - 0.40) / 1.8, 0.0, 1.0))
-        diff_jump_norm = float(np.clip((diff_jump - 5.0) / 14.0, 0.0, 1.0))
-        local_score = float(np.clip(0.55 * sharp_jump_norm + 0.45 * diff_jump_norm + 0.08, 0.05, 1.0))
+        sharp_jump_norm = float(np.clip((sharp_jump - 0.38) / 1.7, 0.0, 1.0))
+        diff_jump_norm = float(np.clip((diff_jump - 4.8) / 13.5, 0.0, 1.0))
+        ai_smooth_norm = float(np.clip((smooth_ratios[-1] - 1.55) / 2.2, 0.0, 1.0))
+        local_score = float(np.clip(max(0.55 * sharp_jump_norm + 0.45 * diff_jump_norm, ai_smooth_norm) + 0.08, 0.05, 1.0))
 
         ts = round(idx / fps, 2)
         timestamps.append(ts)
@@ -149,36 +154,32 @@ def analyze_video(video_path: str, max_frames: int = 36) -> dict[str, Any]:
     diff_arr = np.asarray(diffs, dtype=np.float64) if diffs else np.asarray([0.0], dtype=np.float64)
     log_lap_arr = np.asarray(log_laps, dtype=np.float64)
 
-    # 1. Sharpness oscillation: checks abrupt frame-to-frame blur/sharpen flips (ignores uniform haze)
     sharp_jumps = np.abs(np.diff(log_lap_arr)) if len(log_lap_arr) > 1 else np.asarray([0.0])
-    p90_sharp_jump = float(np.percentile(sharp_jumps, 90))
-    sharpness_variance = float(np.clip((p90_sharp_jump - 0.45) / 1.8 + 0.12, 0.06, 1.0))
+    sharpness_variance = float(np.clip((float(np.percentile(sharp_jumps, 90)) - 0.42) / 1.7 + 0.12, 0.06, 1.0))
 
-    # 2. Temporal flicker: checks sudden bursts/jerks in pixel delta (ignores smooth camera panning)
     diff_burst = float(np.percentile(diff_arr, 95) - np.percentile(diff_arr, 50))
     diff_jerks = np.abs(np.diff(diff_arr)) if len(diff_arr) > 1 else np.asarray([0.0])
-    p95_jerk = float(np.percentile(diff_jerks, 95))
-
-    burst_score = float(np.clip((diff_burst - 9.0) / 14.0, 0.0, 1.0))
-    jerk_score = float(np.clip((p95_jerk - 7.0) / 14.0, 0.0, 1.0))
-    temporal_flicker = float(np.clip(0.55 * burst_score + 0.45 * jerk_score + 0.12, 0.06, 1.0))
-
-    face_ratio = float(faces_found / sampled)
-    video_prob = float(
+    temporal_flicker = float(
         np.clip(
-            0.45 * temporal_flicker
-            + 0.40 * sharpness_variance
-            + 0.15 * float(np.mean(frame_scores)),
-            0.05,
+            0.55 * float(np.clip((diff_burst - 8.5) / 13.5, 0.0, 1.0))
+            + 0.45 * float(np.clip((float(np.percentile(diff_jerks, 95)) - 6.5) / 13.5, 0.0, 1.0))
+            + 0.12,
+            0.06,
             1.0,
         )
     )
+
+    ai_video_smoothness = float(np.clip((float(np.median(smooth_ratios)) - 1.55) / 2.1 + 0.10, 0.06, 1.0))
+
+    # Flag if EITHER temporal deepfake flicker OR smooth diffusion generation is strong
+    flicker_branch = 0.50 * temporal_flicker + 0.50 * sharpness_variance
+    video_prob = float(np.clip(max(flicker_branch, ai_video_smoothness), 0.05, 0.98))
 
     return {
         "frames_analyzed": sampled,
         "duration_sec": round(duration_sec, 2),
         "fps": round(fps, 2),
-        "face_detection_ratio": round(face_ratio, 4),
+        "face_detection_ratio": round(float(faces_found / sampled), 4),
         "temporal_flicker": round(temporal_flicker, 4),
         "sharpness_variance": round(sharpness_variance, 4),
         "video_manipulation_prob": round(video_prob, 4),

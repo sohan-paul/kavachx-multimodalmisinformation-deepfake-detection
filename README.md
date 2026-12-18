@@ -140,4 +140,4 @@ This project was built for **DOOMSNIGHT ML SPRINT 2026** *(14–20 December 2026
 | Name | Role | GitHub / Contact | 
 | ----- | ----- | ----- | 
 | **Sohan Paul** | ML Architecture, Forensic Pipelines & Full-Stack Deployment | [@sohan-paul](https://github.com/sohan-paul) | 
-| **\[Friend's Name Here\]** | Feature Engineering, Evaluation & Presentation | *Add GitHub / LinkedIn* | 
+| **Roushan Kumar Yadav** | Feature Engineering, ML Architecture, Evaluation & Presentation |   | 

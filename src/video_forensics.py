@@ -21,7 +21,7 @@ def _load_face_cascade() -> cv2.CascadeClassifier | None:
 
 
 def analyze_video(video_path: str, max_frames: int = 36) -> dict[str, Any]:
-    """Sample frames from a video and compute temporal flicker, sharpness, and face anomalies."""
+    """Sample frames and detect sudden deepfake flicker/sharpness jumps without penalizing hazy camera footage."""
     cap = cv2.VideoCapture(str(video_path))
     if not cap.isOpened():
         return {
@@ -47,16 +47,18 @@ def analyze_video(video_path: str, max_frames: int = 36) -> dict[str, Any]:
     face_cascade = _load_face_cascade()
     timestamps: list[float] = []
     frame_scores: list[float] = []
-    lap_vars: list[float] = []
+    log_laps: list[float] = []
+    diffs: list[float] = []
     sample_frames: list[tuple[float, np.ndarray]] = []
 
     prev_gray: np.ndarray | None = None
-    diffs: list[float] = []
+    prev_log_lap: float | None = None
+    prev_diff: float | None = None
     faces_found = 0
     sampled = 0
 
     def _process_frame(frame_bgr: np.ndarray, idx: int) -> None:
-        nonlocal prev_gray, faces_found, sampled
+        nonlocal prev_gray, prev_log_lap, prev_diff, faces_found, sampled
 
         frame_rgb = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2RGB)
         resized_rgb = cv2.resize(frame_rgb, (320, 180), interpolation=cv2.INTER_AREA)
@@ -64,7 +66,8 @@ def analyze_video(video_path: str, max_frames: int = 36) -> dict[str, Any]:
         gray_f32 = gray_u8.astype(np.float32)
 
         lap_var = float(cv2.Laplacian(gray_u8, cv2.CV_64F).var())
-        lap_vars.append(lap_var)
+        log_lap = float(np.log1p(max(lap_var, 0.0)))
+        log_laps.append(log_lap)
 
         if face_cascade is not None:
             try:
@@ -85,9 +88,13 @@ def analyze_video(video_path: str, max_frames: int = 36) -> dict[str, Any]:
         else:
             frame_diff = 0.0
 
-        sharp_norm = float(np.clip(lap_var / 900.0, 0.0, 1.0))
-        diff_norm = float(np.clip(frame_diff / 35.0, 0.0, 1.0))
-        local_score = float(np.clip(0.55 * diff_norm + 0.45 * (1.0 - sharp_norm), 0.0, 1.0))
+        # Measure abrupt frame-to-frame jumps (real hazy/handheld footage changes smoothly)
+        sharp_jump = abs(log_lap - prev_log_lap) if prev_log_lap is not None else 0.0
+        diff_jump = abs(frame_diff - prev_diff) if prev_diff is not None else 0.0
+
+        sharp_jump_norm = float(np.clip((sharp_jump - 0.40) / 1.8, 0.0, 1.0))
+        diff_jump_norm = float(np.clip((diff_jump - 5.0) / 14.0, 0.0, 1.0))
+        local_score = float(np.clip(0.55 * sharp_jump_norm + 0.45 * diff_jump_norm + 0.08, 0.05, 1.0))
 
         ts = round(idx / fps, 2)
         timestamps.append(ts)
@@ -97,9 +104,10 @@ def analyze_video(video_path: str, max_frames: int = 36) -> dict[str, Any]:
             sample_frames.append((ts, resized_rgb))
 
         prev_gray = gray_f32
+        prev_log_lap = log_lap
+        prev_diff = frame_diff
         sampled += 1
 
-    # Read sequentially for short/medium clips to avoid H.264 frame-seek issues
     if total_frames <= 0 or total_frames <= 600:
         idx = 0
         while sampled < max_frames:
@@ -139,18 +147,29 @@ def analyze_video(video_path: str, max_frames: int = 36) -> dict[str, Any]:
         }
 
     diff_arr = np.asarray(diffs, dtype=np.float64) if diffs else np.asarray([0.0], dtype=np.float64)
-    lap_arr = np.asarray(lap_vars, dtype=np.float64)
+    log_lap_arr = np.asarray(log_laps, dtype=np.float64)
 
-    temporal_flicker = float(np.clip(np.std(diff_arr) / 18.0, 0.0, 1.0))
-    sharpness_variance = float(np.clip((np.std(lap_arr) / (np.mean(lap_arr) + 1e-6)) / 1.5, 0.0, 1.0))
+    # 1. Sharpness oscillation: checks abrupt frame-to-frame blur/sharpen flips (ignores uniform haze)
+    sharp_jumps = np.abs(np.diff(log_lap_arr)) if len(log_lap_arr) > 1 else np.asarray([0.0])
+    p90_sharp_jump = float(np.percentile(sharp_jumps, 90))
+    sharpness_variance = float(np.clip((p90_sharp_jump - 0.45) / 1.8 + 0.12, 0.06, 1.0))
+
+    # 2. Temporal flicker: checks sudden bursts/jerks in pixel delta (ignores smooth camera panning)
+    diff_burst = float(np.percentile(diff_arr, 95) - np.percentile(diff_arr, 50))
+    diff_jerks = np.abs(np.diff(diff_arr)) if len(diff_arr) > 1 else np.asarray([0.0])
+    p95_jerk = float(np.percentile(diff_jerks, 95))
+
+    burst_score = float(np.clip((diff_burst - 9.0) / 14.0, 0.0, 1.0))
+    jerk_score = float(np.clip((p95_jerk - 7.0) / 14.0, 0.0, 1.0))
+    temporal_flicker = float(np.clip(0.55 * burst_score + 0.45 * jerk_score + 0.12, 0.06, 1.0))
+
     face_ratio = float(faces_found / sampled)
-
     video_prob = float(
         np.clip(
             0.45 * temporal_flicker
-            + 0.35 * sharpness_variance
-            + 0.20 * float(np.mean(frame_scores)),
-            0.0,
+            + 0.40 * sharpness_variance
+            + 0.15 * float(np.mean(frame_scores)),
+            0.05,
             1.0,
         )
     )

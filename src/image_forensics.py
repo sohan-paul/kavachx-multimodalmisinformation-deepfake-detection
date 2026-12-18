@@ -17,7 +17,7 @@ def _to_rgb_array(image: Image.Image | np.ndarray) -> np.ndarray:
 
 
 def compute_ela(pil_image: Image.Image, quality: int = 90, scale: int = 12) -> tuple[np.ndarray, float]:
-    """Compute Error Level Analysis (ELA) heatmap and normalized mean anomaly score."""
+    """Compute Error Level Analysis (ELA) heatmap and localized splicing anomaly score."""
     rgb = pil_image.convert("RGB")
     buf = io.BytesIO()
     rgb.save(buf, format="JPEG", quality=quality)
@@ -28,9 +28,14 @@ def compute_ela(pil_image: Image.Image, quality: int = 90, scale: int = 12) -> t
     comp_arr = np.asarray(recompressed, dtype=np.float32)
     diff = np.abs(orig_arr - comp_arr)
 
-    mean_diff = float(np.mean(diff))
-    p95_diff = float(np.percentile(diff, 95))
-    ela_score = float(np.clip((0.6 * mean_diff + 0.4 * (p95_diff * 0.35)) / 18.0, 0.0, 1.0))
+    # Measure localized block-level ELA contrast (splices spike locally; web JPEGs compress uniformly)
+    gray_diff = np.mean(diff, axis=2)
+    blocks = cv2.resize(gray_diff, (16, 16), interpolation=cv2.INTER_AREA)
+    p50 = float(np.percentile(blocks, 50))
+    p95 = float(np.percentile(blocks, 95))
+    local_spike = max(0.0, p95 - p50)
+
+    ela_score = float(np.clip((local_spike - 3.0) / 14.0 + 0.12, 0.05, 1.0))
 
     amplified = np.clip(diff * scale, 0, 255).astype(np.uint8)
     gray = cv2.cvtColor(amplified, cv2.COLOR_RGB2GRAY)
@@ -40,7 +45,7 @@ def compute_ela(pil_image: Image.Image, quality: int = 90, scale: int = 12) -> t
 
 
 def compute_fft_spectrum(rgb_arr: np.ndarray) -> tuple[np.ndarray, float]:
-    """Compute 2D FFT log-magnitude spectrum and high-frequency energy ratio."""
+    """Compute 2D FFT log-magnitude spectrum using radial band ratios and periodic peak detection."""
     gray = cv2.cvtColor(rgb_arr, cv2.COLOR_RGB2GRAY).astype(np.float32)
     gray = cv2.resize(gray, (256, 256), interpolation=cv2.INTER_AREA)
 
@@ -52,13 +57,23 @@ def compute_fft_spectrum(rgb_arr: np.ndarray) -> tuple[np.ndarray, float]:
     y_grid, x_grid = np.ogrid[:h, :w]
     radius = np.sqrt((x_grid - cx) ** 2 + (y_grid - cy) ** 2)
 
-    high_freq_mask = radius > (min(h, w) * 0.28)
-    total_energy = float(np.sum(mag) + 1e-6)
-    high_energy = float(np.sum(mag[high_freq_mask]))
-    hf_ratio = high_energy / total_energy
+    mid_mask = (radius > 16) & (radius <= 52)
+    high_mask = (radius > 52) & (radius <= 118)
 
-    # Generative/upsampled media often diverges from natural high-frequency ratios (~0.35-0.55)
-    fft_anomaly = float(np.clip(abs(hf_ratio - 0.45) * 3.2, 0.0, 1.0))
+    mid_mean = float(np.mean(mag[mid_mask]))
+    high_mean = float(np.mean(mag[high_mask]))
+    high_std = float(np.std(mag[high_mask]) + 1e-6)
+
+    # Natural photos follow a smooth 1/f roll-off (~0.72-0.88 high/mid log-magnitude ratio)
+    band_ratio = high_mean / (mid_mean + 1e-6)
+    ratio_dev = max(0.0, abs(band_ratio - 0.80) - 0.09) * 3.8
+
+    # Periodic grid/upsampling artifacts produce sharp isolated spikes in the high-frequency ring
+    p998 = float(np.percentile(mag[high_mask], 99.8))
+    peak_z = (p998 - high_mean) / high_std
+    peak_dev = max(0.0, (peak_z - 3.8) / 2.8)
+
+    fft_anomaly = float(np.clip(0.55 * ratio_dev + 0.45 * peak_dev + 0.10, 0.05, 1.0))
 
     norm_mag = cv2.normalize(mag, None, 0, 255, cv2.NORM_MINMAX).astype(np.uint8)
     spectrum_rgb = cv2.cvtColor(cv2.applyColorMap(norm_mag, cv2.COLORMAP_TURBO), cv2.COLOR_BGR2RGB)
@@ -66,27 +81,34 @@ def compute_fft_spectrum(rgb_arr: np.ndarray) -> tuple[np.ndarray, float]:
 
 
 def compute_noise_residual_score(rgb_arr: np.ndarray) -> float:
-    """Estimate spatial noise inconsistency via Laplacian residual variance."""
+    """Estimate localized noise inconsistency using robust IQR scaling (prevents sky/texture false positives)."""
     gray = cv2.cvtColor(rgb_arr, cv2.COLOR_RGB2GRAY).astype(np.float32)
     blur = cv2.GaussianBlur(gray, (5, 5), 0)
     residual = gray - blur
 
     h, w = residual.shape
-    grid_vars: list[float] = []
+    grid_stds: list[float] = []
     for r in range(0, h - 32, 32):
         for c in range(0, w - 32, 32):
             patch = residual[r : r + 32, c : c + 32]
-            grid_vars.append(float(np.var(patch)))
+            grid_stds.append(float(np.std(patch)))
 
-    if len(grid_vars) < 2:
-        return 0.5
-    arr = np.asarray(grid_vars, dtype=np.float32)
-    cv_noise = float(np.std(arr) / (np.mean(arr) + 1e-6))
-    return float(np.clip(cv_noise / 2.5, 0.0, 1.0))
+    if len(grid_stds) < 4:
+        return 0.25
+
+    log_stds = np.log1p(np.asarray(grid_stds, dtype=np.float32))
+    med = float(np.median(log_stds))
+    iqr = float(np.percentile(log_stds, 75) - np.percentile(log_stds, 25))
+    p95 = float(np.percentile(log_stds, 95))
+
+    # Outlier jump checks if a spliced region breaks the photo's natural texture spread
+    outlier_jump = (p95 - med) / (iqr + 0.40)
+    noise_anomaly = float(np.clip((outlier_jump - 1.7) / 2.4 + 0.14, 0.05, 1.0))
+    return noise_anomaly
 
 
 def inspect_exif_metadata(pil_image: Image.Image) -> dict[str, Any]:
-    """Check EXIF presence and common AI-generator software signatures."""
+    """Check EXIF presence and AI-generator signatures without penalizing web-stripped EXIF."""
     raw_exif = pil_image.getexif()
     tags: dict[str, str] = {}
     if raw_exif:
@@ -95,12 +117,31 @@ def inspect_exif_metadata(pil_image: Image.Image) -> dict[str, Any]:
             tags[tag_name] = str(value)[:120]
 
     combined_text = " ".join(f"{k}:{v}" for k, v in tags.items()).lower()
-    ai_markers = ["midjourney", "dall-e", "dalle", "stable diffusion", "comfyui", "firefly", "imagen", "flux"]
+    ai_markers = [
+        "midjourney",
+        "dall-e",
+        "dalle",
+        "stable diffusion",
+        "comfyui",
+        "firefly",
+        "imagen",
+        "flux",
+        "c2pa",
+    ]
     matched_markers = [m for m in ai_markers if m in combined_text]
 
     has_exif = len(tags) > 0
     camera_present = any(k in tags for k in ("Make", "Model"))
-    metadata_risk = 0.85 if matched_markers else (0.55 if not has_exif else (0.35 if not camera_present else 0.1))
+
+    # Missing EXIF is normal for web/Google/WhatsApp downloads, so keep it neutral (0.24)
+    if matched_markers:
+        metadata_risk = 0.90
+    elif camera_present:
+        metadata_risk = 0.08
+    elif has_exif:
+        metadata_risk = 0.20
+    else:
+        metadata_risk = 0.24
 
     return {
         "has_exif": has_exif,
@@ -112,12 +153,11 @@ def inspect_exif_metadata(pil_image: Image.Image) -> dict[str, Any]:
 
 
 def analyze_image(pil_image: Image.Image) -> dict[str, Any]:
-    """Run full zero-API forensic analysis on a PIL image."""
+    """Run calibrated zero-API forensic analysis on a PIL image."""
     rgb = _to_rgb_array(pil_image)
     h, w, _ = rgb.shape
 
     ela_map, ela_score = compute_ela(pil_image)
-    fft_map, fft_anomaly = compute_noise_residual_score(rgb), 0.0
     fft_map, fft_anomaly = compute_fft_spectrum(rgb)
     noise_anomaly = compute_noise_residual_score(rgb)
     exif_info = inspect_exif_metadata(pil_image)

@@ -22,6 +22,8 @@ temp/
 uploads/
 *.tmp
 
-
+# Contains images and videos used for training and testing (kept off GitHub)
 evaluation/test_files/
+test_test_files_placeholder_unused/
+test_files/
 evaluation/manifest.csv

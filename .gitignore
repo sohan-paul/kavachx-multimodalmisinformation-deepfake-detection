@@ -21,3 +21,6 @@ Thumbs.db
 temp/
 uploads/
 *.tmp
+
+# Contains images and videos that were used for training purposes
+test_files/

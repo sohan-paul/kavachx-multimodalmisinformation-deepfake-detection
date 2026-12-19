@@ -16,7 +16,7 @@ from fastapi.responses import HTMLResponse, JSONResponse
 from PIL import Image
 
 from src.audio_forensics import analyze_audio
-from src.fusion_model import DEFAULT_MODEL_PATH, predict_fusion
+from src.fusion_model import DEFAULT_MODEL_PATH, HIGH_RISK_BAR, SUSPICIOUS_BAR, predict_fusion
 from src.image_forensics import analyze_image
 from src.text_crossmodal import analyze_text_and_crossmodal
 from src.video_forensics import analyze_video
@@ -32,6 +32,11 @@ app = FastAPI(
     version="2026.1",
     description="Zero-API local multimodal misinformation and deepfake detection system.",
 )
+
+
+def _succeeded(res: dict[str, Any] | None) -> bool:
+    """A modality result counts only if it exists and reports no error."""
+    return res is not None and res.get("error") is None
 
 
 def _ndarray_to_b64_png(arr: np.ndarray | None) -> str | None:
@@ -51,19 +56,20 @@ def _pil_to_b64_jpeg(pil_img: Image.Image) -> str:
 
 
 def _to_json_safe(obj: Any) -> Any:
+    """Convert numpy types for JSON. Unmeasurable values become null, never 0.0."""
     if isinstance(obj, dict):
         return {str(k): _to_json_safe(v) for k, v in obj.items()}
     if isinstance(obj, (list, tuple)):
         return [_to_json_safe(v) for v in obj]
     if isinstance(obj, (np.floating, float)):
         val = float(obj)
-        return 0.0 if (math.isnan(val) or math.isinf(val)) else val
-    if isinstance(obj, (np.integer, int)):
+        return None if (math.isnan(val) or math.isinf(val)) else val
+    if isinstance(obj, (np.integer, int)) and not isinstance(obj, bool):
         return int(obj)
     if isinstance(obj, (np.bool_, bool)):
         return bool(obj)
     if isinstance(obj, np.ndarray):
-        return obj.tolist()
+        return _to_json_safe(obj.tolist())
     return obj
 
 
@@ -106,9 +112,10 @@ def _save_temp_bytes(data: bytes, suffix: str) -> str:
 
 
 def _classify_threat_tier(manipulation_prob: float) -> str:
-    if manipulation_prob >= 0.65:
+    # Uses the same bars as the fusion model so the verdict and tier always agree.
+    if manipulation_prob >= HIGH_RISK_BAR:
         return "CRITICAL"
-    if manipulation_prob >= 0.42:
+    if manipulation_prob >= SUSPICIOUS_BAR:
         return "ELEVATED"
     return "NOMINAL"
 
@@ -121,6 +128,7 @@ def _build_unified_response(
     audio_res: dict[str, Any] | None = None,
     text_res: dict[str, Any] | None = None,
     sample_meta: dict[str, Any] | None = None,
+    warnings: list[str] | None = None,
 ) -> dict[str, Any]:
     fusion_res = predict_fusion(
         image_res=image_res,
@@ -129,7 +137,7 @@ def _build_unified_response(
         text_res=text_res,
     )
     manip_prob = float(fusion_res.get("manipulation_prob", 0.5))
-    payload = {
+    return {
         "timestamp_utc": datetime.now(timezone.utc).isoformat(),
         "threat_level": _classify_threat_tier(manip_prob),
         "fusion": _to_json_safe(fusion_res),
@@ -138,8 +146,8 @@ def _build_unified_response(
         "audio": _serialize_audio_res(audio_res),
         "text": _to_json_safe(text_res),
         "sample_meta": sample_meta,
+        "warnings": warnings or [],
     }
-    return payload
 
 
 @app.get("/", response_class=HTMLResponse)
@@ -189,9 +197,7 @@ async def scan_image(file: UploadFile = File(...)) -> JSONResponse:
             pil_copy = pil_img.copy()
         img_res = analyze_image(pil_copy)
         orig_b64 = _pil_to_b64_jpeg(pil_copy)
-        return JSONResponse(
-            _build_unified_response(image_res=img_res, original_img_b64=orig_b64)
-        )
+        return JSONResponse(_build_unified_response(image_res=img_res, original_img_b64=orig_b64))
     except Exception as exc:
         raise HTTPException(status_code=400, detail=f"Image analysis failed: {exc}") from exc
     finally:
@@ -209,14 +215,28 @@ async def scan_video(
         raise HTTPException(status_code=400, detail="Uploaded video file is empty.")
     suffix = Path(file.filename or "upload.mp4").suffix or ".mp4"
     tmp_path = _save_temp_bytes(raw, suffix)
+    warnings: list[str] = []
     try:
         vid_res = analyze_video(tmp_path)
+        if not _succeeded(vid_res):
+            raise HTTPException(
+                status_code=400,
+                detail=f"Video could not be analyzed: {vid_res.get('error')}",
+            )
+
         aud_res = None
         if extract_audio:
-            candidate_aud = analyze_audio(tmp_path)
-            if "error" not in candidate_aud and candidate_aud.get("sample_rate", 0) > 0:
-                aud_res = candidate_aud
-        return JSONResponse(_build_unified_response(video_res=vid_res, audio_res=aud_res))
+            candidate = analyze_audio(tmp_path)
+            if _succeeded(candidate):
+                aud_res = candidate
+            else:
+                warnings.append(f"Audio skipped: {candidate.get('error')}")
+
+        return JSONResponse(
+            _build_unified_response(video_res=vid_res, audio_res=aud_res, warnings=warnings)
+        )
+    except HTTPException:
+        raise
     except Exception as exc:
         raise HTTPException(status_code=400, detail=f"Video analysis failed: {exc}") from exc
     finally:
@@ -256,6 +276,7 @@ async def scan_fusion(
     vid_res = None
     aud_res = None
     txt_res = None
+    warnings: list[str] = []
     temp_files: list[str] = []
 
     try:
@@ -274,14 +295,22 @@ async def scan_fusion(
             if raw:
                 tmp_vid = _save_temp_bytes(raw, Path(video.filename).suffix or ".mp4")
                 temp_files.append(tmp_vid)
-                vid_res = analyze_video(tmp_vid)
+                candidate_vid = analyze_video(tmp_vid)
+                if _succeeded(candidate_vid):
+                    vid_res = candidate_vid
+                else:
+                    warnings.append(f"Video skipped: {candidate_vid.get('error')}")
 
         if audio is not None and audio.filename:
             raw = await audio.read()
             if raw:
                 tmp_aud = _save_temp_bytes(raw, Path(audio.filename).suffix or ".wav")
                 temp_files.append(tmp_aud)
-                aud_res = analyze_audio(tmp_aud)
+                candidate_aud = analyze_audio(tmp_aud)
+                if _succeeded(candidate_aud):
+                    aud_res = candidate_aud
+                else:
+                    warnings.append(f"Audio skipped: {candidate_aud.get('error')}")
 
         if text.strip():
             txt_res = analyze_text_and_crossmodal(
@@ -290,10 +319,10 @@ async def scan_fusion(
                 enable_live_search=enable_live_search,
             )
 
-        if not any([img_res, vid_res, aud_res, txt_res]):
+        if img_res is None and vid_res is None and aud_res is None and txt_res is None:
             raise HTTPException(
                 status_code=400,
-                detail="Provide at least one modality (Image, Video, Audio, or Text) to run fusion.",
+                detail="No usable input. Provide an image, a video, audio, or text that can be analyzed.",
             )
 
         return JSONResponse(
@@ -303,6 +332,7 @@ async def scan_fusion(
                 video_res=vid_res,
                 audio_res=aud_res,
                 text_res=txt_res,
+                warnings=warnings,
             )
         )
     except HTTPException:
@@ -343,6 +373,8 @@ async def run_demo_sample(mode: str, enable_live_search: bool = True) -> JSONRes
         if not path.exists():
             raise HTTPException(status_code=404, detail="Sample video not found. Run sample_data/generate_samples.py.")
         vid_res = analyze_video(str(path))
+        if not _succeeded(vid_res):
+            raise HTTPException(status_code=400, detail=f"Sample video could not be analyzed: {vid_res.get('error')}")
         return JSONResponse(
             _build_unified_response(
                 video_res=vid_res,
@@ -406,6 +438,10 @@ async def run_demo_sample(mode: str, enable_live_search: bool = True) -> JSONRes
             pil_copy = pil_img.copy()
         img_res = analyze_image(pil_copy)
         aud_res = analyze_audio(str(aud_path))
+        warnings: list[str] = []
+        if not _succeeded(aud_res):
+            warnings.append(f"Audio skipped: {aud_res.get('error')}")
+            aud_res = None
         txt_res = analyze_text_and_crossmodal(
             claim,
             image_result=img_res,
@@ -422,6 +458,7 @@ async def run_demo_sample(mode: str, enable_live_search: bool = True) -> JSONRes
                     "file": f"{img_path.name} + {aud_path.name}",
                     "text": claim,
                 },
+                warnings=warnings,
             )
         )
 

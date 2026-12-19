@@ -21,3 +21,7 @@ Thumbs.db
 temp/
 uploads/
 *.tmp
+
+
+evaluation/test_files/
+evaluation/manifest.csv

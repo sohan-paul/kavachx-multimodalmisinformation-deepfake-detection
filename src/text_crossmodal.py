@@ -3,51 +3,34 @@ from __future__ import annotations
 import re
 from typing import Any
 
-import numpy as np
 import requests
 from bs4 import BeautifulSoup
-from sklearn.feature_extraction.text import TfidfVectorizer
-from sklearn.metrics.pairwise import cosine_similarity
 
-SENSATIONAL_WORDS = {
-    "shocking",
-    "breaking",
-    "exposed",
-    "secret",
-    "miracle",
-    "unbelievable",
-    "viral",
-    "banned",
-    "urgent",
-    "leaked",
-    "hoax",
-    "conspiracy",
-    "coverup",
-    "guaranteed",
-    "100%",
-    "share immediately",
-    "before deleted",
-    "they don't want you to know",
-    "mainstream media",
+SENSATIONAL_PHRASES = [
+    "shocking", "breaking", "exposed", "secret", "miracle", "unbelievable",
+    "viral", "banned", "urgent", "leaked", "hoax", "conspiracy", "coverup",
+    "guaranteed", "share immediately", "before deleted",
+    "they don't want you to know", "mainstream media",
+]
+
+DEBUNK_PHRASES = [
+    "false", "fake", "hoax", "debunked", "fact check", "fact-check",
+    "fabricated", "manipulated", "out of context", "old photo", "old video",
+    "misleading", "satire", "altered", "unrelated",
+]
+
+STOPWORDS = {
+    "that", "this", "with", "from", "have", "were", "they", "their", "there",
+    "about", "after", "before", "which", "would", "could", "should", "into",
+    "over", "under", "than", "then", "also", "been", "being", "will", "just",
+    "more", "most", "some", "such", "only", "other", "what", "when", "where",
+    "while", "these", "those", "said", "says", "your", "2026", "2025",
 }
 
-DEBUNK_MARKERS = {
-    "false",
-    "hoax",
-    "fake",
-    "misleading",
-    "debunked",
-    "fact check",
-    "fact-check",
-    "fabricated",
-    "manipulated",
-    "out of context",
-    "old photo",
-    "old video",
-    "unrelated",
-    "satire",
-    "altered",
-}
+SENS_PATTERNS = {p: re.compile(r"\b" + re.escape(p) + r"\b") for p in SENSATIONAL_PHRASES}
+DEBUNK_PATTERNS = {p: re.compile(r"\b" + re.escape(p) + r"\b") for p in DEBUNK_PHRASES}
+YEAR_RE = re.compile(r"\b(19\d{2}|20\d{2})\b")
+MEDIA_RE = re.compile(r"\b(photo|photos|image|picture|video|footage|clip|shot|captured|taken)\b", re.IGNORECASE)
 
 HEADERS = {
     "User-Agent": (
@@ -60,58 +43,50 @@ HEADERS = {
 
 
 def compute_stylometry(text: str) -> dict[str, Any]:
-    """Extract clickbait, punctuation, capitalization, and lexical features."""
+    """Sensational wording, repeated all-caps words, and repeated exclamation marks."""
     clean = text.strip()
-    words = re.findall(r"\b[a-zA-Z0-9']+\b", clean)
-    lower_text = clean.lower()
-
+    words = re.findall(r"[A-Za-z0-9']+", clean)
     if not words:
         return {
             "word_count": 0,
             "sensational_hits": [],
-            "stylometry_risk": 0.5,
             "caps_ratio": 0.0,
             "punctuation_score": 0.0,
-            "lexical_diversity": 0.0,
+            "stylometry_risk": 0.0,
         }
 
-    hits = [w for w in SENSATIONAL_WORDS if w in lower_text]
-    sensational_score = float(np.clip(len(hits) / 3.0, 0.0, 1.0))
+    lower = clean.lower()
+    hits = [p for p, rx in SENS_PATTERNS.items() if rx.search(lower)]
+    sensational = min(len(hits) / 3.0, 1.0)
 
-    alpha_words = [w for w in words if len(w) >= 3 and w.isalpha()]
-    caps_words = [w for w in alpha_words if w.isupper()]
-    caps_ratio = float(len(caps_words) / max(len(alpha_words), 1))
+    # Single acronyms (WHO, NASA) are normal in news. Only repeated all-caps words count.
+    long_alpha = [w for w in words if len(w) >= 4 and w.isalpha()]
+    caps = [w for w in long_alpha if w.isupper()]
+    caps_ratio = (len(caps) / len(long_alpha)) if (len(caps) >= 2 and long_alpha) else 0.0
+    caps_component = min(caps_ratio * 2.0, 1.0)
 
-    exclam_q = clean.count("!") + clean.count("?")
-    punctuation_score = float(np.clip(exclam_q / 4.0, 0.0, 1.0))
+    # One "!" is normal. Repeated "!!" is not.
+    exclam = clean.count("!")
+    punct = min(max(exclam - 1, 0) / 3.0, 1.0)
 
-    unique_ratio = float(len(set(w.lower() for w in words)) / len(words))
-    # Very repetitive or overly terse claims raise slight risk
-    diversity_risk = float(np.clip(1.0 - unique_ratio, 0.0, 1.0)) if len(words) > 12 else 0.25
-
-    stylometry_risk = float(
-        np.clip(
-            0.45 * sensational_score
-            + 0.25 * min(caps_ratio * 2.5, 1.0)
-            + 0.20 * punctuation_score
-            + 0.10 * diversity_risk,
-            0.0,
-            1.0,
-        )
-    )
-
+    risk = 0.5 * sensational + 0.3 * caps_component + 0.2 * punct
     return {
         "word_count": len(words),
         "sensational_hits": sorted(hits),
         "caps_ratio": round(caps_ratio, 4),
-        "punctuation_score": round(punctuation_score, 4),
-        "lexical_diversity": round(unique_ratio, 4),
-        "stylometry_risk": round(stylometry_risk, 4),
+        "punctuation_score": round(punct, 4),
+        "stylometry_risk": round(float(min(max(risk, 0.0), 1.0)), 4),
+    }
+
+
+def _keywords(text: str) -> set[str]:
+    return {
+        w for w in re.findall(r"[a-z0-9]+", text.lower())
+        if len(w) >= 4 and w not in STOPWORDS
     }
 
 
 def _search_duckduckgo(query: str, max_results: int = 4) -> list[dict[str, str]]:
-    """Zero-key static HTML search on DuckDuckGo."""
     results: list[dict[str, str]] = []
     try:
         resp = requests.post(
@@ -143,7 +118,6 @@ def _search_duckduckgo(query: str, max_results: int = 4) -> list[dict[str, str]]
 
 
 def _search_wikipedia(query: str, max_results: int = 3) -> list[dict[str, str]]:
-    """Reliable zero-key fallback using Wikipedia Search API."""
     results: list[dict[str, str]] = []
     try:
         resp = requests.get(
@@ -163,8 +137,7 @@ def _search_wikipedia(query: str, max_results: int = 3) -> list[dict[str, str]]:
         data = resp.json()
         for item in data.get("query", {}).get("search", []):
             title = item.get("title", "")
-            raw_snippet = item.get("snippet", "")
-            clean_snippet = BeautifulSoup(raw_snippet, "html.parser").get_text(" ", strip=True)
+            clean_snippet = BeautifulSoup(item.get("snippet", ""), "html.parser").get_text(" ", strip=True)
             url = f"https://en.wikipedia.org/wiki/{title.replace(' ', '_')}"
             results.append({"title": title, "snippet": clean_snippet, "url": url, "source": "Wikipedia"})
     except Exception:
@@ -173,16 +146,32 @@ def _search_wikipedia(query: str, max_results: int = 3) -> list[dict[str, str]]:
 
 
 def retrieve_evidence(claim: str) -> list[dict[str, str]]:
-    """Query DuckDuckGo first, then Wikipedia if needed."""
     short_query = " ".join(claim.strip().split()[:18])
     if not short_query:
         return []
-
     sources = _search_duckduckgo(short_query, max_results=4)
     if len(sources) < 2:
-        wiki = _search_wikipedia(short_query, max_results=3)
-        sources.extend(wiki)
+        sources.extend(_search_wikipedia(short_query, max_results=3))
     return sources[:5]
+
+
+def _exif_year(image_result: dict[str, Any]) -> str | None:
+    exif = image_result.get("exif") or {}
+    date_text = str(exif.get("datetime") or "")
+    if not date_text:
+        tags = exif.get("tags_preview") or {}
+        date_text = str(tags.get("DateTimeOriginal") or tags.get("DateTime") or "")
+    m = YEAR_RE.search(date_text)
+    return m.group(1) if m else None
+
+
+def _claimed_media_year(text: str) -> str | None:
+    """A year counts only when a media word sits close to it, e.g. '2026 flood photo'."""
+    for m in YEAR_RE.finditer(text):
+        window = text[max(0, m.start() - 80): m.end() + 80]
+        if MEDIA_RE.search(window):
+            return m.group(1)
+    return None
 
 
 def analyze_text_and_crossmodal(
@@ -190,87 +179,75 @@ def analyze_text_and_crossmodal(
     image_result: dict[str, Any] | None = None,
     enable_live_search: bool = True,
 ) -> dict[str, Any]:
-    """Analyze claim stylometry, live web corroboration, and Image-Text out-of-context mismatch."""
-    stylo = compute_stylometry(text)
-    sources = retrieve_evidence(text) if (enable_live_search and text.strip()) else []
+    clean = text.strip()
+    stylo = compute_stylometry(clean)
+    stylo_risk = float(stylo["stylometry_risk"] or 0.0)
+    sources = retrieve_evidence(clean) if (enable_live_search and clean) else []
 
-    semantic_similarity = 0.0
-    debunk_signal = 0.0
+    # Share of the claim's meaningful words found in the best matching source.
+    coverage = 0.0
+    claim_kw = _keywords(clean)
+    if sources and claim_kw:
+        for s in sources:
+            src_kw = _keywords(f"{s['title']} {s['snippet']}")
+            coverage = max(coverage, len(claim_kw & src_kw) / len(claim_kw))
+
     debunk_hits: list[str] = []
+    debunk_signal = 0.0
+    grounding_risk: float | None = None
 
-    if sources and text.strip():
-        corpus = [text] + [f"{s['title']} {s['snippet']}" for s in sources]
-        try:
-            vec = TfidfVectorizer(stop_words="english", ngram_range=(1, 2))
-            tfidf = vec.fit_transform(corpus)
-            sims = cosine_similarity(tfidf[0:1], tfidf[1:]).flatten()
-            semantic_similarity = float(np.max(sims)) if len(sims) else 0.0
-        except ValueError:
-            semantic_similarity = 0.0
-
-        combined_evidence = " ".join(f"{s['title']} {s['snippet']}" for s in sources).lower()
-        debunk_hits = sorted([m for m in DEBUNK_MARKERS if m in combined_evidence])
-        debunk_signal = float(np.clip(len(debunk_hits) / 2.0, 0.0, 1.0))
-
-    # Grounding risk: low similarity to real sources or explicit debunk markers raise risk
     if sources:
-        grounding_risk = float(np.clip(0.55 * (1.0 - min(semantic_similarity * 2.2, 1.0)) + 0.45 * debunk_signal, 0.0, 1.0))
+        source_text = " ".join(f"{s['title']} {s['snippet']}" for s in sources).lower()
+        debunk_hits = sorted(p for p, rx in DEBUNK_PATTERNS.items() if rx.search(source_text))
+        debunk_signal = min(len(debunk_hits) / 3.0, 1.0)
+        grounding_risk = 1.0 - min(coverage / 0.5, 1.0)
+        text_misinfo_prob = 0.45 * stylo_risk + 0.40 * grounding_risk + 0.15 * debunk_signal
     else:
-        grounding_risk = 0.55  # Neutral-elevated when offline or no corroboration found
+        # No live evidence: judge only on wording. Being offline is not evidence of fakeness.
+        text_misinfo_prob = stylo_risk
 
-    text_misinfo_prob = float(
-        np.clip(
-            0.45 * stylo["stylometry_risk"]
-            + 0.35 * grounding_risk
-            + 0.20 * debunk_signal,
-            0.0,
-            1.0,
-        )
-    )
+    text_misinfo_prob = float(min(max(text_misinfo_prob, 0.0), 1.0))
 
-    # Cross-Modal Out-of-Context (OOC) Check (when paired with an image)
-    ooc_mismatch_flag = False
+    ooc_flag = False
+    crossmodal = 0.0
     ooc_reason = "No image paired for cross-modal verification."
-    crossmodal_mismatch_score = 0.0
 
-    if image_result is not None:
-        img_prob = float(image_result.get("image_manipulation_prob", 0.5))
-        exif_tags = image_result.get("exif", {}).get("tags_preview", {})
-        exif_date = str(exif_tags.get("DateTimeOriginal", exif_tags.get("DateTime", "")))
-        exif_years = re.findall(r"\b(20\d{2}|19\d{2})\b", exif_date)
-        claim_years = re.findall(r"\b(20\d{2}|19\d{2})\b", text)
+    if image_result is not None and image_result.get("error") is None:
+        img_prob_raw = image_result.get("image_manipulation_prob")
+        if img_prob_raw is not None:
+            img_prob = float(img_prob_raw)
+            exif_year = _exif_year(image_result)
+            claimed_year = _claimed_media_year(clean)
 
-        year_conflict = False
-        if exif_years and claim_years and exif_years[0] != claim_years[0]:
-            year_conflict = True
-
-        if year_conflict:
-            ooc_mismatch_flag = True
-            crossmodal_mismatch_score = 0.90
-            ooc_reason = (
-                f"Date conflict detected: image EXIF timestamp shows {exif_years[0]}, "
-                f"but the paired claim references {claim_years[0]}."
-            )
-        elif img_prob < 0.48 and (text_misinfo_prob >= 0.55 or debunk_signal >= 0.5):
-            ooc_mismatch_flag = True
-            crossmodal_mismatch_score = float(np.clip(0.55 + 0.40 * text_misinfo_prob, 0.0, 1.0))
-            ooc_reason = (
-                "Potential Out-of-Context (OOC) Misinformation: the image appears visually authentic, "
-                "but the accompanying caption carries high misinformation or debunk signals."
-            )
-        else:
-            crossmodal_mismatch_score = float(np.clip(abs(img_prob - text_misinfo_prob) * 0.7, 0.0, 1.0))
-            ooc_reason = "Image and text signals are consistent with no strong out-of-context conflict."
+            if exif_year and claimed_year and exif_year != claimed_year:
+                ooc_flag = True
+                crossmodal = 0.85
+                ooc_reason = (
+                    f"Date conflict: the image's metadata shows {exif_year}, "
+                    f"but the claim describes the media as {claimed_year}."
+                )
+            elif img_prob < 0.42 and text_misinfo_prob >= 0.6 and debunk_signal >= 0.34:
+                ooc_flag = True
+                crossmodal = float(min(max(0.55 + 0.40 * text_misinfo_prob, 0.0), 1.0))
+                ooc_reason = (
+                    "Possible out-of-context use: the image looks authentic, but the caption "
+                    "matches debunk or fact-check language in live sources."
+                )
+            else:
+                crossmodal = float(min(max(abs(img_prob - text_misinfo_prob) * 0.5, 0.0), 1.0))
+                ooc_reason = "No strong out-of-context conflict between the image and the claim."
 
     return {
+        "error": None,
         "stylometry": stylo,
         "sources": sources,
-        "semantic_similarity": round(semantic_similarity, 4),
+        "live_evidence_found": bool(sources),
+        "semantic_similarity": round(coverage, 4),
         "debunk_hits": debunk_hits,
         "debunk_signal": round(debunk_signal, 4),
-        "grounding_risk": round(grounding_risk, 4),
+        "grounding_risk": None if grounding_risk is None else round(grounding_risk, 4),
         "text_misinfo_prob": round(text_misinfo_prob, 4),
-        "ooc_mismatch_flag": ooc_mismatch_flag,
-        "crossmodal_mismatch_score": round(crossmodal_mismatch_score, 4),
+        "ooc_mismatch_flag": ooc_flag,
+        "crossmodal_mismatch_score": round(crossmodal, 4),
         "ooc_reason": ooc_reason,
     }

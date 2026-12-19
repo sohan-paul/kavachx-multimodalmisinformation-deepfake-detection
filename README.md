@@ -9,7 +9,7 @@
 [![XGBoost](https://img.shields.io/badge/XGBoost-Fusion-orange.svg)](https://xgboost.readthedocs.io/)
 [![License](https://img.shields.io/badge/License-MIT-green.svg)](#-license)
 
-**Quick links:** [⚡ Run in Google Colab](YOUR_COLAB_LINK_HERE) · [📊 Evaluation Results](#-evaluation-results) · [🛠️ Windows Setup](#️-local-setup-windows) · [🍎 macOS](#-macos-setup) · [🐧 Linux / Kali](#-linux--kali-linux-setup)
+**Quick links:** [⚡ Run in Google Colab](https://colab.research.google.com/drive/1BldlJ3YWqMS6yZNkFHhp2mxrp8_qh1K6?usp=sharing) · [📊 Evaluation Results](#-evaluation-results) · [🛠️ Windows Setup](#️-local-setup-windows) · [🍎 macOS](#-macos-setup) · [🐧 Linux / Kali](#-linux--kali-linux-setup)
 
 ---
 
